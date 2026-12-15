@@ -25,6 +25,7 @@ PROCESSING_STEPS = {
     **CONVERSION_STEPS,
     "smplx_confidence": "Confidence-filtered SMPL-X fit and artifacts validated",
     "sapiens_keypoints": "Sapiens2 hand and foot keypoints detected",
+    "wilor_hands": "WiLoR hand reconstructions per view completed",
     "smplx_semantic": "Semantic refinement of the confidence-filtered SMPL-X fit validated",
     "mhrfromsmplx": "Official SMPL-X to MHR conversion and visualization completed",
     "mhr": "SAM3D MHR fit and visualization completed",

@@ -329,8 +329,11 @@ def _create_mhr_params_from_args(args: argparse.Namespace, out_root: Path) -> No
     log['requested_steps'] = list(CONVERSION_STEPS)
     log['requested_steps'] += [kind for kind in fits if kind != 'smplx'] + ['fit_metrics']
     from ..utils.sapiens_keypoints import options_from_args as keypoint_options
+    from ..utils.wilor_hands import options_from_args as wilor_options
     if 'smplx_semantic' in fits and keypoint_options(args).enabled:
         log['requested_steps'].append('sapiens_keypoints')
+        if wilor_options(args).enabled:
+            log['requested_steps'].append('wilor_hands')
     if options_from_args(args).enabled:
         log['requested_steps'].append('semantic_parsing')
     save_processing_log(out_root, log)
@@ -382,6 +385,9 @@ def _create_mhr_params_from_args(args: argparse.Namespace, out_root: Path) -> No
         from ..utils.sapiens_keypoints import ensure_sapiens_keypoints, options_from_args as keypoint_options
         if keypoint_options(args).enabled:
             stage('sapiens_keypoints', lambda: ensure_sapiens_keypoints(out_root, args))
+            from ..utils.wilor_hands import ensure_wilor_hands, options_from_args as wilor_options
+            if wilor_options(args).enabled:
+                stage('wilor_hands', lambda: ensure_wilor_hands(out_root, args))
         stage('smplx_semantic', lambda: ensure_semantic_fit(out_root, args))
         # Cached metrics are reused; only the refined fit is evaluated.
         report = write_fit_metrics(out_root, options_from_pipeline(args))

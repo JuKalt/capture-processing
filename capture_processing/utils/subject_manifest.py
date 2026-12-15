@@ -54,6 +54,7 @@ def _derived_fields(subject, log):
         'images':'images', 'masks':'masks', 'calibration':'calibration.json',
         'camera_id_mapping':'camera_id_mapping.json', 'smplx':'smpl_params.npz',
         'mhr':'mhr_params.npz', 'smplx_semantic':'smpl_params_semantic.npz', 'keypoints':'sapiens_keypoints',
+        'wilor_hands':'wilor_hands',
         **ANNOTATION_PATHS}.items()
         if name != 'subject_manifest' and (subject / relative).exists()}
     mapping = read_json(subject / 'camera_id_mapping.json')
@@ -101,6 +102,10 @@ def _derived_fields(subject, log):
     if semantic_provenance is not None and (subject / keypoint_model.ROOT).is_dir():
         semantic_provenance['keypoints'] = {'model_id': keypoint_model.MODEL_ID, 'revision': keypoint_model.MODEL_REVISION,
                                             'sha256': keypoint_model.MODEL_HASHES}
+    from capture_processing.utils import wilor_hands
+    if semantic_provenance is not None and (subject / wilor_hands.ROOT).is_dir():
+        semantic_provenance['wilor_hands'] = {'repository': wilor_hands.REPOSITORY, 'commit': wilor_hands.COMMIT,
+                                              'sha256': wilor_hands.HASHES, 'mano_sha256': wilor_hands.MANO_HASH}
     pipeline_code = {name: content_identity(project / name) for name in (
         'capture_processing/core/vci_pipeline.py', 'capture_processing/core/vci_resume.py',
         'capture_processing/utils/preprocessing_validation.py', 'capture_processing/utils/subject_validation.py',

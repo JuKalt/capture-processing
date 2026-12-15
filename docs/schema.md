@@ -71,6 +71,13 @@ fit coverage and the manifest's source/fit frame IDs separately.
   `boxes`, and `valid`: a person is in view, the keypoint is away from the image
   border and on or next to the mask). `manifest.json` holds per-camera
   signatures. The refinement uses the hand and foot keypoints.
+- `wilor_hands/<camera>.npz` (only with `--wilor-hands`): WiLoR hand
+  reconstructions per view, one row per hand crop: `frame`, `right` (1 right,
+  0 left hand), `box_center`, `box_size`, `hand_pose` (`[N,15,3]` axis-angle
+  finger rotations, flat-hand convention), `orient` (`[N,3,3]` hand rotation in
+  the camera frame) and `keypoints` (`[N,21,2]` OpenPose hand order, native
+  pixels). `manifest.json` holds per-camera signatures over the images and
+  Sapiens2 keypoints.
 - `mhr_params.npz`: SAM3D estimates with explicit `frame_ids`, view counts,
   reference cameras, checkpoint/completion state and diagnostics. Model fields
   retain SAM3D's parameter conventions; world projection needs its recorded

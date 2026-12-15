@@ -247,7 +247,12 @@ def quick_subject_complete(args, output):
         keypoints = keypoint_options(args)
         if keypoints.enabled and not keypoints_complete(output, keypoints):
             return False
-        if not semantic_fit_complete(output, repo, getattr(args, 'mamma_out_tag', 'vci'), keypoints=keypoints.enabled):
+        from ..utils.wilor_hands import options_from_args as wilor_options, wilor_complete
+        wilor = wilor_options(args)
+        if wilor.enabled and not wilor_complete(output, wilor):
+            return False
+        if not semantic_fit_complete(output, repo, getattr(args, 'mamma_out_tag', 'vci'), keypoints=keypoints.enabled,
+                                     wilor=wilor.enabled):
             return False
     conversion = getattr(args, "smplx_mhr_options", None)
     if (getattr(args, "mhr_force", False) or (conversion and conversion.force)

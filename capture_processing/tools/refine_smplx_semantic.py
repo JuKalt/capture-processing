@@ -12,7 +12,9 @@ translation; body shape stays frozen. Steps per chunk of frames:
      itself is not smoothed).
 3. Hands and feet (when the subject has Sapiens2 keypoints): wrists, fingers,
    ankles and toes are refined against bone directions triangulated from the
-   keypoints, with the rest of the body fixed (utils/extremity_fit.py).
+   keypoints, with the rest of the body fixed (utils/extremity_fit.py). With
+   WiLoR hand reconstructions (utils/wilor_hands.py), the finger rotations are
+   also pulled towards WiLoR's, fused over the training cameras.
 4. Optional safety check (--safety-tolerance): a frame keeps the confidence fit
    if the refined pose matches the labels and mask worse in its views.
 Whole sequences are processed in overlapping chunks whose overlaps are blended.
@@ -178,7 +180,8 @@ def setup(args, device):
         K_all=torch.stack([full[c][0] for c in cameras]), R_all=torch.stack([full[c][1] for c in cameras]),
         T_all=torch.stack([full[c][2] for c in cameras]),
         model_path=(args.smplx_model or default_model(subject, 'smplx_confidence')).resolve(),
-        keypoints=(subject / 'sapiens_keypoints' / 'manifest.json').is_file())
+        keypoints=(subject / 'sapiens_keypoints' / 'manifest.json').is_file(),
+        wilor=(subject / 'wilor_hands' / 'manifest.json').is_file())
 
 
 def refine_rows(ctx, rows, args, device, rng):
@@ -414,6 +417,41 @@ def refine_rows(ctx, rows, args, device, rng):
     return {name: refined[name].cpu().numpy() for name in optimised}, report
 
 
+def rotation_matrices(rotvec):
+    """Axis-angle [...,3] -> rotation matrices [...,3,3] (torch, differentiable)."""
+    import torch
+    angle = rotvec.norm(dim=-1, keepdim=True).clamp_min(1e-8)
+    x, y, z = (rotvec / angle).unbind(-1)
+    zero = torch.zeros_like(x)
+    K = torch.stack([zero, -z, y, z, zero, -x, -y, x, zero], -1).view(*rotvec.shape[:-1], 3, 3)
+    eye = torch.eye(3, device=rotvec.device, dtype=rotvec.dtype).expand(K.shape)
+    return eye + torch.sin(angle)[..., None] * K + (1 - torch.cos(angle)[..., None]) * (K @ K)
+
+
+def wilor_targets(ctx, frames, hands, args, device):
+    """{hand pose name: (goal rotations [F,15,3,3], present [F])} from WiLoR fused over the training cameras.
+
+    Targets are in the flat-hand convention; the returned offsets map the fit's
+    hand pose to it (zero for flat fits, else MANO's mean hand).
+    """
+    import torch
+    from capture_processing.utils.smplx_hands import hands_flat
+    from capture_processing.utils.wilor_hands import fuse_hand_targets
+    train_index = [ctx.cameras.index(c) for c in ctx.train]
+    fused = fuse_hand_targets(ctx.subject, ctx.train, ctx.R_all[train_index].double().cpu().numpy(), frames,
+                              max_deg=args.wilor_max_deg)
+    targets = {}
+    for name in hands:
+        pose, present = fused[name.split('_')[0]]
+        targets[name] = (rotation_matrices(torch.as_tensor(pose, device=device)), torch.as_tensor(present, device=device))
+    flat = hands_flat(ctx.params)
+    with np.load(ctx.model_path, allow_pickle=False) as model_file:
+        offsets = {f'{side}_hand_pose': torch.zeros(45, device=device) if flat else
+                   torch.as_tensor(model_file[key].reshape(45), dtype=torch.float32, device=device)
+                   for side, key in (('left', 'hands_meanl'), ('right', 'hands_meanr'))}
+    return targets, offsets
+
+
 def refine_extremities(ctx, frames, values, start_values, posed, sampled_semantic, args, device):
     """Refine wrists, fingers, ankles and toes against triangulated Sapiens2 bone directions.
 
@@ -465,6 +503,8 @@ def refine_extremities(ctx, frames, values, start_values, posed, sampled_semanti
         axes = {f'{side}_hand_pose': torch.as_tensor(ef.finger_axes(model_file[key]), dtype=torch.float32, device=device)
                 for side, key in (('left', 'hands_meanl'), ('right', 'hands_meanr'))}
     moving = torch.as_tensor(sorted({int(j) for pair in smplx_pairs for j in pair}), device=device)
+    use_wilor = bool(hands) and ctx.wilor and not args.no_wilor_hands and args.w_hand_target > 0
+    hand_targets, hand_offsets = wilor_targets(ctx, frames, hands, args, device) if use_wilor else ({}, {})
 
     def current():
         out = dict(values)
@@ -482,14 +522,23 @@ def refine_extremities(ctx, frames, values, start_values, posed, sampled_semanti
         loss_prior = change.square().sum(-1).mean()
         loss_finger = sum((ef.finger_prior(state[n], axes[n]) for n in hands), vertices.sum() * 0)
         loss_accel = acceleration(joints[:, moving] - joints_body[:, moving])
+        # WiLoR finger rotations: mean (1 - cos) of the rotation angle to the fused target per joint.
+        loss_target = vertices.sum() * 0
+        for name, (goal, present) in hand_targets.items():
+            if present.any():
+                rotation = rotation_matrices((state[name] + hand_offsets[name]).view(-1, 15, 3))
+                cosine = ((rotation * goal).sum((-1, -2)) - 1) / 2
+                loss_target = loss_target + (1 - cosine[present]).mean() / len(hand_targets)
         loss = (args.w_direction * loss_direction + args.w_extremity_semantic * loss_semantic
+                + args.w_hand_target * loss_target
                 + args.w_extremity_prior * loss_prior + args.w_finger_prior * loss_finger
                 + args.w_extremity_acceleration * loss_accel)
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
         terms = {'step': step, 'direction': loss_direction.item(), 'semantic': loss_semantic.item(),
-                 'prior': loss_prior.item(), 'finger': loss_finger.item(), 'acceleration': loss_accel.item()}
+                 'prior': loss_prior.item(), 'finger': loss_finger.item(), 'acceleration': loss_accel.item(),
+                 **({'hand_target': loss_target.item()} if hand_targets else {})}
         log.append(terms)
         if step % 50 == 0 or step == args.extremity_iterations - 1:
             print('extremities ' + ' '.join(f'{k}={v:.4g}' if isinstance(v, float) else f'{k}={v}'
@@ -507,6 +556,7 @@ def refine_extremities(ctx, frames, values, start_values, posed, sampled_semanti
 
     report = {'bones_valid': int(valid_np.sum()), 'bones_total': int(valid_np.size),
               'keypoints_triangulated': int(ok[:, used].sum()), 'keypoints_total': int(ok[:, used].size),
+              'wilor_hand_frames': {name: int(present.sum()) for name, (_, present) in hand_targets.items()},
               'loss_first': log[0] if log else None, 'loss_last': log[-1] if log else None, 'errors': {}}
     # Sums and counts so whole-sequence reports can pool chunks.
     for when, state in (('start', start_values), ('body', values), ('extremities', refined)):
@@ -573,6 +623,13 @@ def parse_args(argv=None):
     parser.add_argument('--w-extremity-prior', type=float, default=.2, help='Per rad^2 of summed change per frame.')
     parser.add_argument('--w-finger-prior', type=float, default=1., help='Finger hinge joints: off-axis and backward bending.')
     parser.add_argument('--w-extremity-acceleration', type=float, default=1e3)
+    parser.add_argument('--no-wilor-hands', action='store_true',
+                        help='Ignore the WiLoR hand reconstructions even when the subject has them.')
+    parser.add_argument('--w-hand-target', type=float, default=20.,
+                        help='WiLoR finger rotations, per unit of mean (1 - cos) joint rotation error. 20 tested best '
+                             'on held-out cameras; 60 fit WiLoR more closely but Sapiens2 and the masks worse.')
+    parser.add_argument('--wilor-max-deg', type=float, default=25.,
+                        help="Views whose WiLoR hand orientation is this far from the views' robust mean are ignored.")
     parser.add_argument('--keypoint-threshold', type=float, default=30.,
                         help='Views must reproject a triangulated keypoint within this many native pixels.')
     parser.add_argument('--keypoint-min-views', type=int, default=3)

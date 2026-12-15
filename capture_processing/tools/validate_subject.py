@@ -11,7 +11,7 @@ def main(argv=None):
     roots.add_argument('--subject-root', type=Path)
     roots.add_argument('--subjects-root', type=Path)
     parser.add_argument('--require', nargs='+', choices=('media','smplx','smplx_confidence','smplx_semantic','mhr',
-                         'mhrfromsmplx','metrics','semantics','keypoints','visualizations'),
+                         'mhrfromsmplx','metrics','semantics','keypoints','wilor','visualizations'),
                          default=['media','smplx','metrics'])
     parser.add_argument('--deep', action='store_true', help='Decode media, verify saved media hashes and semantic contents.')
     args = parser.parse_args(argv)

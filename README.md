@@ -49,6 +49,8 @@ GPU stages can be disabled independently, with
 baseline MAMMA and fit metrics required for a completed VCI run. VCI runs also
 write a confidence-filtered MAMMA fit and a semantic refinement of it
 (`smpl_params_semantic.npz`, see [operations](docs/operations.md#semantic-smpl-x-refinement)).
+The optional `--wilor-hands` step adds WiLoR finger poses to its hand fit; WiLoR
+and MANO are non-commercial research licenses (see [setup](docs/setup.md)).
 For resumable
 processing and validation, see [operations](docs/operations.md). Run one
 recording on a scheduler with [the job example](examples/processing-job.json).

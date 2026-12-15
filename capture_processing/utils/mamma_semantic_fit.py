@@ -2,7 +2,8 @@
 
 The stage refines smpl_params_confidence.npz with the subject's semantic labels,
 capture masks and MAMMA's cached landmarks, then the hands and feet with
-Sapiens2 keypoints when the subject has them (tools/refine_smplx_semantic.py),
+Sapiens2 keypoints when the subject has them, optionally also against WiLoR
+finger poses (tools/refine_smplx_semantic.py),
 and writes smpl_params_semantic.npz. Neither input fit is modified. A signature over
 the inputs, models, settings and code decides whether a saved result is reused.
 """
@@ -30,6 +31,7 @@ PROJECT = Path(__file__).resolve().parents[2]
 VERSION = 2
 CODE = ('capture_processing/tools/refine_smplx_semantic.py', 'capture_processing/tools/diagnose_smplx_semantic.py',
         'capture_processing/utils/extremity_fit.py', 'capture_processing/utils/sapiens_keypoints.py',
+        'capture_processing/utils/wilor_hands.py',
         'capture_processing/utils/semantic_losses.py', 'capture_processing/utils/limb_reinit.py',
         'capture_processing/utils/nvdiff_render.py', 'capture_processing/utils/smplx_parts.py',
         'capture_processing/utils/semantic_schema.py', 'capture_processing/utils/semantic_part_metrics.py',
@@ -50,7 +52,13 @@ def uses_keypoints(subject, keypoints=True):
     return bool(keypoints) and manifest_stamp(subject) is not None
 
 
-def inputs(subject, repo, tag='vci', keypoints=True):
+def uses_wilor(subject, keypoints=True, wilor=False):
+    """Whether the hand stage also uses WiLoR finger poses: requested and present."""
+    from capture_processing.utils.wilor_hands import manifest_stamp
+    return bool(wilor) and uses_keypoints(subject, keypoints) and manifest_stamp(subject) is not None
+
+
+def inputs(subject, repo, tag='vci', keypoints=True, wilor=False):
     """(confidence params, SMPL-X model, landmark matrix, signature)."""
     from capture_processing.utils.mamma_additional_fit import PARAMS as CONFIDENCE, _assets
     subject = Path(subject)
@@ -73,16 +81,18 @@ def inputs(subject, repo, tag='vci', keypoints=True):
         raise ValueError('Missing semantic refinement inputs, landmarks or models')
     # Shared subject inputs by stamp; worker-local models and code by content.
     from capture_processing.utils.sapiens_keypoints import manifest_stamp
+    from capture_processing.utils.wilor_hands import manifest_stamp as wilor_stamp
     payload = {'version': VERSION, 'inputs': [file_stamp(path) for path in paths],
                'keypoints': manifest_stamp(subject) if uses_keypoints(subject, keypoints) else None,
+               'wilor': wilor_stamp(subject) if uses_wilor(subject, keypoints, wilor) else None,
                'models': [content_stamp(model), content_stamp(matrix)],
                'code': [file_digest(PROJECT / name) for name in CODE]}
     signature = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     return confidence, model, matrix, signature
 
 
-def semantic_fit_complete(subject, repo=None, tag='vci', keypoints=True):
-    signature = (lambda: inputs(subject, repo, tag, keypoints)[-1]) if repo is not None else None
+def semantic_fit_complete(subject, repo=None, tag='vci', keypoints=True, wilor=False):
+    signature = (lambda: inputs(subject, repo, tag, keypoints, wilor)[-1]) if repo is not None else None
     return _fit_complete(subject, PARAMS, _read_manifest(subject, MANIFEST), signature,
                          {PARAMS, DIAGNOSTICS, f'{OUTPUT}/refine_report.json'})
 
@@ -103,9 +113,10 @@ def _ensure_semantic_fit(subject, args):
     repo = resolve_mamma_repo(getattr(args, 'mamma_repo_path', None))
     tag = getattr(args, 'mamma_out_tag', 'vci')
     from capture_processing.utils.sapiens_keypoints import options_from_args as keypoint_options
-    keypoints = keypoint_options(args).enabled
-    confidence, model, matrix, signature = inputs(subject, repo, tag, keypoints)
-    if not getattr(args, 'mamma_force', False) and semantic_fit_complete(subject, repo, tag, keypoints):
+    from capture_processing.utils.wilor_hands import options_from_args as wilor_options
+    keypoints, wilor = keypoint_options(args).enabled, wilor_options(args).enabled
+    confidence, model, matrix, signature = inputs(subject, repo, tag, keypoints, wilor)
+    if not getattr(args, 'mamma_force', False) and semantic_fit_complete(subject, repo, tag, keypoints, wilor):
         print(f'Using complete semantic SMPL-X refinement: {subject / PARAMS}', flush=True)
         return
     root = subject / OUTPUT
@@ -123,6 +134,8 @@ def _ensure_semantic_fit(subject, args):
                '--output-dir', str(root)]
     if not uses_keypoints(subject, keypoints):
         command.append('--no-extremities')
+    if not uses_wilor(subject, keypoints, wilor):
+        command.append('--no-wilor-hands')
     log = root / 'refine.log'
     print(f'Semantic SMPL-X refinement: {log}', flush=True)
     with log.open('w') as output:

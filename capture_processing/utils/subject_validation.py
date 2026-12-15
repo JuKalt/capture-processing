@@ -130,6 +130,10 @@ def validate_subject(subject, required=('media', 'smplx', 'metrics'), *, deep=Fa
                 from capture_processing.utils.sapiens_keypoints import keypoints_complete
                 if not keypoints_complete(subject):
                     raise ValueError('Incomplete Sapiens2 keypoints or changed images, masks or settings')
+            elif stage == 'wilor':
+                from capture_processing.utils.wilor_hands import wilor_complete
+                if not wilor_complete(subject):
+                    raise ValueError('Incomplete WiLoR hands or changed images, keypoints or settings')
             elif stage == 'semantics':
                 if not semantic_complete(subject, SemanticOptions(verify=deep)):
                     raise ValueError('Incomplete semantic labels or incompatible semantic settings')

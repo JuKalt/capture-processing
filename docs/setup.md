@@ -57,6 +57,16 @@ official SMPL-X-to-MHR conversion, SAM3D MHR, fit metrics, Sapiens2 labels and
 keypoints, and the semantic refinement. The Sapiens2 setup downloads both the
 segmentation and the 308-keypoint pose model (`models/sapiens2-pose-1b`, or
 `VCI_SAPIENS2_POSE_MODEL`).
+
+The optional WiLoR hand step (`--wilor-hands`) needs its own environment and
+the MANO hand model, which requires an account at
+<https://mano.is.tue.mpg.de/register.php>. WiLoR (CC BY-NC-ND 4.0) and MANO are
+licensed for non-commercial research only. With the account's username and
+password in two files, run
+`bash scripts/setup/download_mano.sh USERNAME_FILE PASSWORD_FILE` (into
+`models/mano`, or `VCI_MANO_DIR`), then `bash scripts/setup/setup_wilor_env.sh`
+for the `wilor` Conda environment and the pinned WiLoR checkout and weights
+(`external/WiLoR`, or `VCI_WILOR_REPO`).
 Explicit overrides and stage flags are documented by `./run.sh capture-process --help`.
 The converter detects the SAM3D Pixi interpreter in its checkout. Use
 `--mhr-python` to override it.

@@ -164,6 +164,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     add_semantic_arguments(parser)
     from capture_processing.utils.sapiens_keypoints import add_arguments as add_keypoint_arguments
     add_keypoint_arguments(parser)
+    from capture_processing.utils.wilor_hands import add_arguments as add_wilor_arguments
+    add_wilor_arguments(parser)
     add_conversion_arguments(parser)
     parser.add_argument(
         "--mhr-source",
@@ -348,11 +350,13 @@ def run_batch_dataset_creation(args: argparse.Namespace) -> list[Path]:
 
     from capture_processing.utils.sapiens_keypoints import options_from_args as keypoint_options
     from capture_processing.utils.semantic_parsing import options_from_args as semantic_options
+    from capture_processing.utils.wilor_hands import options_from_args as wilor_options
     object_options = {key: value for key, value in vars(args).items() if key not in BATCH_ONLY_OPTIONS}
     object_options.update(smplx_mhr_options=options_from_args(args), semantic_options=semantic_options(args),
-                          keypoint_options=keypoint_options(args))
+                          keypoint_options=keypoint_options(args), wilor_options=wilor_options(args))
     object_options["semantic_options"].validate()
     object_options["keypoint_options"].validate()
+    object_options["wilor_options"].validate()
 
     if len(device_pool) > 1:
         output_paths = _run_objects_parallel(
