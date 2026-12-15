@@ -9,7 +9,9 @@ import sys
 
 import numpy as np
 
-from capture_processing.utils.fit_metrics import metric, summary
+from capture_processing.utils.camera import world_to_camera
+from capture_processing.utils.fit_metrics import SMPLX_KINDS, metric, summary
+from capture_processing.utils.semantic_parsing import atomic_json
 from capture_processing.utils.silhouette_metrics import binary_mask, render_silhouette, silhouette_counts
 
 
@@ -54,7 +56,7 @@ def mesh_provider(subject, request):
     from capture_processing.tools.visualize_mhr import camera_mesh_to_world, reference_camera
     kind = request['kind']
     data = np.load(subject / request['file'], allow_pickle=False)
-    anchor = 'global_orient' if kind == 'smplx' else ('global_rot' if kind == 'mhr' else 'lbs_model_params')
+    anchor = 'global_orient' if kind in SMPLX_KINDS else ('global_rot' if kind == 'mhr' else 'lbs_model_params')
     ids = data['frame_ids'] if 'frame_ids' in data else np.arange(len(data[anchor]))
     indices = {int(frame): i for i, frame in enumerate(ids)}
     torch.set_num_threads(1)
@@ -68,13 +70,14 @@ def mesh_provider(subject, request):
         value = value[0:1] if len(value) == 1 else value[index:index + 1]
         return torch.from_numpy(value.copy())
 
-    if kind == 'smplx':
+    if kind in SMPLX_KINDS:
         import smplx
+        from capture_processing.utils.smplx_hands import hands_flat
         shape = np.asarray(data['betas'])
         num_betas = shape.shape[-1]
         expression_width = data['expression'].shape[-1] if 'expression' in data else 10
         model = smplx.SMPLX(model_path=request['model'], gender='neutral', use_pca=False,
-                            flat_hand_mean=True, num_betas=num_betas,
+                            flat_hand_mean=hands_flat(subject / request['file']), num_betas=num_betas,
                             num_expression_coeffs=expression_width, batch_size=1).eval()
         faces = np.asarray(model.faces)
         fields = {'global_orient': 3, 'transl': 3, 'body_pose': 63, 'betas': num_betas,
@@ -135,10 +138,7 @@ def evaluate(subject, request, provider=None):
             height, width = target.shape
             K[0] *= width / image_width
             K[1] *= height / image_height
-            extrinsics = np.eye(4)
-            extrinsics[:3, :3] = np.asarray(camera['R']).reshape(3, 3)
-            extrinsics[:3, 3] = np.asarray(camera['T']).reshape(3)
-            prediction = render_silhouette(vertices, faces, K, extrinsics, target.shape)
+            prediction = render_silhouette(vertices, faces, K, world_to_camera(camera), target.shape)
             rows.append({'camera': view['camera'], 'frame_id': view['frame_id'],
                          **silhouette_counts(prediction, target)})
             if len(rows) == 1 or len(rows) % 50 == 0:
@@ -173,9 +173,7 @@ def main():
     request = json.loads(args.request.read_text())
     result = evaluate(subject, request)
     output = subject / f"silhouette_metrics.{request['kind']}.json"
-    temporary = output.with_name(output.name + '.tmp')
-    temporary.write_text(json.dumps(result, indent=2, allow_nan=False) + '\n')
-    temporary.replace(output)
+    atomic_json(output, result)
     print(f'Silhouette metrics ready: {output}', flush=True)
 
 

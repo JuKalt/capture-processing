@@ -104,14 +104,11 @@ def _run_dataset_creation(args: argparse.Namespace) -> Path:
         print(f"Done: {out_root}", flush=True)
         return out_root
 
-    # Load calibration (only if not already done)
+    src_cams = load_source_calibration(anchor / args.calibration)
     if "calibration_loaded" in missing_steps:
-        src_cams = load_source_calibration(anchor / args.calibration)
         print(f"Loaded {len(src_cams)} cameras from source calibration.")
         mark_step_complete(log, "calibration_loaded")
         save_processing_log(out_root, log)
-    else:
-        src_cams = load_source_calibration(anchor / args.calibration)
 
     full_id_map = build_camera_id_mapping(list(src_cams.keys()))
     drop_tokens = read_camera_list_arg(args.drop_cameras)
@@ -120,21 +117,15 @@ def _run_dataset_creation(args: argparse.Namespace) -> Path:
     )
     id_map = apply_camera_filter(full_id_map, drop_set) if drop_set else full_id_map
 
-    if "cameras_mapped" in missing_steps:
-        if drop_set:
-            print(
-                f"Camera filter: {len(id_map)} kept, {len(full_id_map) - len(id_map)} excluded."
-            )
-            print(f"  dropped source IDs: {sorted(drop_set)}")
-
-        (out_root / "camera_id_mapping.json").write_text(json.dumps(id_map, indent=2))
-        mark_step_complete(log, "cameras_mapped")
-        save_processing_log(out_root, log)
-    elif drop_set:
+    if drop_set:
         print(
             f"Camera filter: {len(id_map)} kept, {len(full_id_map) - len(id_map)} excluded."
         )
         print(f"  dropped source IDs: {sorted(drop_set)}")
+    if "cameras_mapped" in missing_steps:
+        (out_root / "camera_id_mapping.json").write_text(json.dumps(id_map, indent=2))
+        mark_step_complete(log, "cameras_mapped")
+        save_processing_log(out_root, log)
 
     frames = discover_frames(anchor)
     if not frames:
@@ -205,7 +196,7 @@ def _run_dataset_creation(args: argparse.Namespace) -> Path:
     if not valid_smplx(out_root / "smpl_params.npz", n_frames_total) or args.mamma_force:
         log["steps_completed"].pop("smplx_created", None)
     metadata = out_root / "missing_img_files.txt"
-    expected_missing = "\n".join(image_missing) + ("\n" if image_missing else "")
+    expected_missing = "".join(f"{name}\n" for name in image_missing)
     if not metadata.is_file() or metadata.read_text() != expected_missing:
         log["steps_completed"].pop("metadata_written", None)
     missing_steps = get_missing_conversion_steps(log)
@@ -308,9 +299,7 @@ def _run_dataset_creation(args: argparse.Namespace) -> Path:
                                 getattr(args, 'mamma_out_tag', 'vci'))
 
     if "metadata_written" in missing_steps:
-        (out_root / "missing_img_files.txt").write_text(
-            "\n".join(image_missing) + ("\n" if image_missing else "")
-        )
+        metadata.write_text(expected_missing)
         print(f"  wrote missing_img_files.txt ({len(image_missing)} entries)")
         mark_step_complete(log, "metadata_written")
         save_processing_log(out_root, log)
@@ -339,18 +328,26 @@ def _create_mhr_params_from_args(args: argparse.Namespace, out_root: Path) -> No
     log = load_processing_log(out_root)
     log['requested_steps'] = list(CONVERSION_STEPS)
     log['requested_steps'] += [kind for kind in fits if kind != 'smplx'] + ['fit_metrics']
+    from ..utils.sapiens_keypoints import options_from_args as keypoint_options
+    if 'smplx_semantic' in fits and keypoint_options(args).enabled:
+        log['requested_steps'].append('sapiens_keypoints')
     if options_from_args(args).enabled:
         log['requested_steps'].append('semantic_parsing')
     save_processing_log(out_root, log)
 
+    def mark(name, complete):
+        # Stages update the log themselves; reload instead of overwriting their entries.
+        state = load_processing_log(out_root)
+        if complete:
+            mark_step_complete(state, name)
+        else:
+            state['steps_completed'].pop(name, None)
+        save_processing_log(out_root, state)
+
     def stage(name, action):
-        state = load_processing_log(out_root)
-        state['steps_completed'].pop(name, None)
-        save_processing_log(out_root, state)
+        mark(name, False)
         result = action()
-        state = load_processing_log(out_root)
-        mark_step_complete(state, name)
-        save_processing_log(out_root, state)
+        mark(name, True)
         return result
 
     if 'smplx_confidence' in fits:
@@ -367,21 +364,30 @@ def _create_mhr_params_from_args(args: argparse.Namespace, out_root: Path) -> No
             workers=getattr(args, 'mhr_workers', 1))
     if 'mhr' in fits:
         stage('mhr', mhr)
-    state = load_processing_log(out_root)
-    state['steps_completed'].pop('fit_metrics', None)
-    save_processing_log(out_root, state)
+    mark('fit_metrics', False)
 
     report = write_fit_metrics(out_root, options_from_pipeline(args))
     from ..utils.mamma_additional_fit import requested, validate_confidence_metrics
+    from ..utils.mamma_semantic_fit import ensure_semantic_fit, validate_semantic_metrics
     required = requested_fits(args)
-    validate_fit_metrics(report, required)
+    # The semantic refinement needs the semantic labels, which run after these metrics.
+    validate_fit_metrics(report, [kind for kind in required if kind != 'smplx_semantic'])
     if requested(args):
         validate_confidence_metrics(out_root, report)
-    state = load_processing_log(out_root)
-    mark_step_complete(state, 'fit_metrics')
-    save_processing_log(out_root, state)
+    if 'smplx_semantic' not in required:
+        mark('fit_metrics', True)
     from ..utils.semantic_parsing import ensure_semantic_parsing
     ensure_semantic_parsing(out_root, args)
+    if 'smplx_semantic' in required:
+        from ..utils.sapiens_keypoints import ensure_sapiens_keypoints, options_from_args as keypoint_options
+        if keypoint_options(args).enabled:
+            stage('sapiens_keypoints', lambda: ensure_sapiens_keypoints(out_root, args))
+        stage('smplx_semantic', lambda: ensure_semantic_fit(out_root, args))
+        # Cached metrics are reused; only the refined fit is evaluated.
+        report = write_fit_metrics(out_root, options_from_pipeline(args))
+        validate_fit_metrics(report, required)
+        validate_semantic_metrics(out_root, report)
+        mark('fit_metrics', True)
 
 def _resolve_worker_count(requested: int) -> int:
     """Resolve CLI worker count (validated >= 0); 0 means auto, capped at 64 workers."""

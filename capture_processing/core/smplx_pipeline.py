@@ -37,14 +37,6 @@ def ensure_subject_smplx(
     device: str | None,
 ) -> None:
     params_path = subject_root / "smpl_params.npz"
-    if smplx_source == "existing":
-        if params_path.is_file() and not mamma_force:
-            print(f"Using existing SMPL-X parameters: {params_path}")
-            return
-        raise SystemExit(
-            f"No existing smpl_params.npz found for {subject_root.name}; "
-            "use --smplx-source mamma."
-        )
     if params_path.is_file() and not mamma_force:
         print(f"Using existing SMPL-X parameters: {params_path}")
         existing = find_existing_mamma_params(subject_root / "mamma_output", mamma_out_tag, subject_root, "images")
@@ -85,13 +77,6 @@ def create_smpl_params(
         repo = resolve_mamma_repo(args.mamma_repo_path)
         create_smpl_params_with_mamma(args, out_root, repo)
         return
-
-    if source == "existing":
-        raise SystemExit(
-            "--smplx-source existing is only supported for copied THuman subjects "
-            "that already contain smpl_params.npz. For VCI conversion, use "
-            "--smplx-source mamma."
-        )
 
     raise SystemExit(f"Unsupported SMPL-X source: {source}")
 

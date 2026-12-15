@@ -1,4 +1,4 @@
-"""Entrypoint for VCI and THuman dataset processing."""
+"""Entrypoint for VCI capture processing."""
 
 from __future__ import annotations
 

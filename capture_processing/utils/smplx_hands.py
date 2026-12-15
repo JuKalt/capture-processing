@@ -57,18 +57,13 @@ def mamma_hands_mean(repo=None, models=None):
 def convert_mamma_hands(path, hands_mean) -> bool:
     """Rewrite a MAMMA export in the flat-hand convention; False if already flat."""
     import numpy as np
-    path = Path(path)
+    from capture_processing.utils.stage_cache import rewrite_npz
     if hands_flat(path):
         return False
-    with np.load(path, allow_pickle=False) as data:
-        arrays = {name: data[name] for name in data.files}
     left, right = hands_mean
-    arrays['left_hand_pose'] = (arrays['left_hand_pose'] + left).astype(np.float32)
-    arrays['right_hand_pose'] = (arrays['right_hand_pose'] + right).astype(np.float32)
-    arrays[MARKER] = np.asarray(True)
-    temporary = path.with_name(path.name + '.hands.tmp.npz')
-    np.savez(temporary, **arrays)
-    temporary.replace(path)
+    rewrite_npz(path, lambda arrays: {'left_hand_pose': (arrays['left_hand_pose'] + left).astype(np.float32),
+                                      'right_hand_pose': (arrays['right_hand_pose'] + right).astype(np.float32),
+                                      MARKER: np.asarray(True)})
     return True
 
 
@@ -79,28 +74,34 @@ def normalize_subject_hands(subject, repo, tag='vci') -> bool:
     signature. Converting only changes how the same fit is stored, so a fit that
     was current before the conversion is re-signed instead of being refitted.
     """
-    import json
-    from capture_processing.utils.mamma_additional_fit import MANIFEST, inputs
+    from capture_processing.utils.mamma_additional_fit import _read_manifest, _write_manifest, inputs
+    from capture_processing.utils.stage_cache import atomic_json, file_digest, read_json
     subject = Path(subject)
     path = subject / 'smpl_params.npz'
     if not needs_hand_conversion(subject):
         return False
-    manifest_path = subject / MANIFEST
     def signature():
         try:
             return inputs(subject, repo, tag)[-1]
         except (OSError, ValueError, KeyError):
             return None
+    manifest = _read_manifest(subject)
+    current = manifest.get('signature') is not None and manifest['signature'] == signature()
+    # The baseline diagnostics come from MAMMA's own meshes and do not depend on how
+    # the hands are stored; they only record the export's hash, so re-sign them too.
+    sidecar = subject / 'smplx_fit_diagnostics.json'
+    diagnostics = read_json(sidecar)
     try:
-        manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else None
-    except (OSError, ValueError):
-        manifest = None
-    current = manifest is not None and manifest.get('signature') is not None and manifest.get('signature') == signature()
+        if not diagnostics or diagnostics.get('source_sha256') != file_digest(path):
+            diagnostics = None
+    except OSError:
+        diagnostics = None
     convert_mamma_hands(path, mamma_hands_mean(repo))
+    if diagnostics is not None:
+        diagnostics['source_sha256'] = file_digest(path)
+        atomic_json(sidecar, diagnostics)
     if current:
         manifest['signature'] = signature()
-        temporary = manifest_path.with_suffix('.tmp')
-        temporary.write_text(json.dumps(manifest, indent=2) + '\n')
-        temporary.replace(manifest_path)
+        _write_manifest(subject, manifest)
     print(f'Converted MAMMA hand poses to the flat-hand convention: {path}', flush=True)
     return True

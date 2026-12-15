@@ -9,7 +9,8 @@ from pathlib import Path
 
 import numpy as np
 
-FIT_FILES = {'smplx': 'smpl_params.npz', 'smplx_confidence': 'smpl_params_confidence.npz', 'mhr': 'mhr_params.npz',
+FIT_FILES = {'smplx': 'smpl_params.npz', 'smplx_confidence': 'smpl_params_confidence.npz',
+             'smplx_semantic': 'smpl_params_semantic.npz', 'mhr': 'mhr_params.npz',
              'mhrfromsmplx': 'mhr_from_smplx_params.npz'}
 FIELDS = {
     'smplx': {'global_orient': 3, 'transl': 3, 'body_pose': 63, 'betas': None},
@@ -56,6 +57,56 @@ def reprojection_errors(points_world, observations, K, world_to_camera, visibili
     return means, counts, totals
 
 
+DENSE_VIEW = 'Mean Euclidean dense landmark residual; visibility >= 0.5 and positive depth.'
+DENSE_ALL = ('Mean Euclidean dense surface landmark residual across all retained cameras/points; '
+             'visibility >= 0.5, positive depth. ')
+
+
+def dense_reprojection(points, views, note):
+    """MAMMA dense-landmark reprojection report over cameras.
+
+    points [F,K,3] world; views yields (camera, observations, K, world_to_camera,
+    visibility) per camera. note completes the description of the pooled metric.
+    """
+    totals = np.zeros(len(points))
+    counts = np.zeros(len(points), dtype=np.int64)
+    per_camera = {}
+    for camera, observations, K, world_to_camera, visibility in views:
+        per_frame, camera_counts, camera_totals = reprojection_errors(points, observations, K, world_to_camera, visibility)
+        per_camera[camera] = metric(per_frame, 'px', DENSE_VIEW)
+        totals += camera_totals
+        counts += camera_counts
+    errors = np.full(len(points), np.nan)
+    np.divide(totals, counts, out=errors, where=counts > 0)
+    result = metric(errors, 'px', DENSE_ALL + note)
+    result['per_camera'] = per_camera
+    result['observations_per_frame'] = counts.tolist()
+    result['observation_weighted_mean'] = float(totals.sum() / counts.sum()) if counts.sum() else None
+    return result
+
+
+def landmark_matrix(recorded, override=None):
+    """MAMMA's dense-landmark vertex map [K,V] (numpy) as recorded in a fit's run_args.
+
+    Relative paths are relative to <MAMMA>/optimization. A recorded path that does
+    not exist (subjects fitted on another machine) falls back to the asset of the
+    configured MAMMA checkout. Loading needs torch: the asset is a pickled tensor.
+    """
+    path = Path(override) if override else Path(recorded)
+    if not override:
+        from capture_processing.utils.mamma import resolve_mamma_repo
+        try:
+            repo = resolve_mamma_repo(None)
+        except SystemExit:
+            repo = None
+        if repo is not None and not path.is_absolute():
+            path = repo / 'optimization' / path
+        if repo is not None and not path.is_file():
+            path = repo / 'data/body_models/downsampled_verts' / path.name
+    matrix = np.load(path, allow_pickle=True)
+    return np.asarray(matrix.detach().cpu().numpy() if hasattr(matrix, 'detach') else matrix)
+
+
 def root_motion(positions, ids, valid):
     """Displacement and second difference on adjacent local frame IDs only."""
     positions = np.asarray(positions, dtype=np.float64)
@@ -71,6 +122,10 @@ def root_motion(positions, ids, valid):
 
 
 FIELDS['smplx_confidence'] = FIELDS['smplx']
+FIELDS['smplx_semantic'] = FIELDS['smplx']
+SMPLX_KINDS = ('smplx', 'smplx_confidence', 'smplx_semantic')
+# Optional fits are reported only when produced or attempted (their manifest exists).
+OPTIONAL_FITS = {'smplx_confidence': 'mamma_confidence_fit.json', 'smplx_semantic': 'mamma_semantic_fit.json'}
 
 
 def _expected_ids(subject):
@@ -95,6 +150,16 @@ def _expected_ids(subject):
     return np.asarray(sorted(ids), dtype=np.int64)
 
 
+def matching_diagnostics(subject, kind):
+    """The {kind}_fit_diagnostics.json sidecar if it was computed for the current archive, else None."""
+    sidecar = subject / f'{kind}_fit_diagnostics.json'
+    if not sidecar.is_file():
+        return None
+    diagnostics = json.loads(sidecar.read_text())
+    matches = diagnostics.get('source_sha256') == hashlib.sha256((subject / FIT_FILES[kind]).read_bytes()).hexdigest()
+    return diagnostics if matches else None
+
+
 def _fit(subject, kind, expected):
     path = subject / FIT_FILES[kind]
     entry = {'file': path.name, 'status': 'missing', 'metrics': {}, 'unavailable': {}}
@@ -109,7 +174,7 @@ def _fit(subject, kind, expected):
                 raise ValueError('Invalid frame IDs')
             valid = np.ones(count, dtype=bool)
             fields = dict(FIELDS[kind])
-            if kind in ('smplx', 'smplx_confidence'):
+            if kind in SMPLX_KINDS:
                 fields.update({name: width for name, width in {'jaw_pose': 3, 'left_hand_pose': 45,
                                'right_hand_pose': 45, 'expression': None, 'leye_pose': 3, 'reye_pose': 3}.items() if name in data})
             for name, width in fields.items():
@@ -126,7 +191,7 @@ def _fit(subject, kind, expected):
                          expected_frames=len(expected), valid_frame_fraction=float(valid.mean()) if count else None,
                          coverage_fraction=float(np.isin(expected, ids[valid]).mean()) if len(expected) else None)
             metrics = entry['metrics']
-            if kind in ('smplx', 'smplx_confidence'):
+            if kind in SMPLX_KINDS:
                 positions = data['transl']
             elif kind == 'mhrfromsmplx':
                 positions = data['lbs_model_params'][:, :3] / 100.
@@ -149,7 +214,7 @@ def _fit(subject, kind, expected):
             native = {'mhr': [('loss_total', 'optimizer_total', 'weighted_loss', 'Last recorded SAM3D optimizer objective; backend-specific, not comparable to other fits.'),
                               ('reprojection_error_px', 'reprojection_error', 'px', 'Mean Euclidean residual to SAM3D detected keypoints after the final update.'),
                               ('triangulated_keypoint_error_mm', 'triangulated_keypoint_error', 'mm', 'Mean Euclidean residual to valid triangulated SAM3D keypoints; observation consistency, not ground truth.')],
-                      'mhrfromsmplx': [('fitting_errors_cm', 'conversion_vertex_error', 'cm', 'Official mean vertex distance to the barycentrically mapped SMPL-X surface.')], 'smplx': [], 'smplx_confidence': []}
+                      'mhrfromsmplx': [('fitting_errors_cm', 'conversion_vertex_error', 'cm', 'Official mean vertex distance to the barycentrically mapped SMPL-X surface.')], 'smplx': [], 'smplx_confidence': [], 'smplx_semantic': []}
             for field, name, units, description in native[kind]:
                 if field in data:
                     value = np.asarray(data[field], dtype=float)
@@ -161,10 +226,9 @@ def _fit(subject, kind, expected):
             if kind == 'mhr' and 'num_views' in data:
                 entry['view_counts'] = {'multi_view_frames': int(((data['num_views'] >= 2) & valid).sum()),
                                         'single_view_frames': int(((data['num_views'] == 1) & valid).sum())}
-            if kind in ('smplx', 'smplx_confidence'):
-                sidecar = subject / f'{kind}_fit_diagnostics.json'
-                diagnostics = json.loads(sidecar.read_text()) if sidecar.is_file() else None
-                if diagnostics and diagnostics.get('source_sha256') == hashlib.sha256(path.read_bytes()).hexdigest():
+            if kind in SMPLX_KINDS:
+                diagnostics = matching_diagnostics(subject, kind)
+                if diagnostics:
                     metrics.update(diagnostics['metrics'])
                     entry['unavailable'].update(diagnostics.get('unavailable', {}))
                 else:
@@ -200,8 +264,8 @@ def write_fit_metrics(subject_root: Path, silhouette_options=None) -> Path:
               'notes': ['Silhouette metrics share the same masks/views across fits. Other fit-specific residuals use different observations.',
                         'Root translations are model origins; temporal diagnostics are not joint or surface accuracy.'],
               'fits': {kind: _fit(subject, kind, expected) for kind in FIT_FILES
-                       if kind != 'smplx_confidence' or (subject / FIT_FILES[kind]).is_file()
-                       or (subject / 'mamma_confidence_fit.json').is_file()}}
+                       if kind not in OPTIONAL_FITS or (subject / FIT_FILES[kind]).is_file()
+                       or (subject / OPTIONAL_FITS[kind]).is_file()}}
     from capture_processing.utils.silhouette_metrics import evaluate_shared_silhouettes
     report['silhouette_evaluation'] = evaluate_shared_silhouettes(subject, report['fits'], silhouette_options)
     report['evaluation_options'] = evaluation_options
@@ -241,15 +305,11 @@ def prepare_smplx_fit_diagnostics(subject_root: Path, params_path: Path, python_
     import os
     import shlex
     import subprocess
-    source = subject_root / FIT_FILES[kind]
-    diagnostics_path = subject_root / f'{kind}_fit_diagnostics.json'
-    if diagnostics_path.is_file():
-        try:
-            diagnostics = json.loads(diagnostics_path.read_text())
-            if diagnostics.get('source_sha256') == hashlib.sha256(source.read_bytes()).hexdigest() and diagnostics.get('metrics'):
-                return
-        except (OSError, ValueError, AttributeError):
-            pass
+    try:
+        if (matching_diagnostics(subject_root, kind) or {}).get('metrics'):
+            return
+    except (OSError, ValueError, AttributeError):
+        pass
     project = Path(__file__).resolve().parents[2]
     env = os.environ.copy()
     env['PYTHONPATH'] = str(project) + os.pathsep + env.get('PYTHONPATH', '')

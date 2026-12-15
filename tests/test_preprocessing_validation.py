@@ -86,23 +86,14 @@ class DatasetKindOptionTests(unittest.TestCase):
             except SystemExit:
                 return None, stderr.getvalue()
 
-    def test_thuman_rejects_vci_only_options(self):
-        for option in (['--resize-long-edge', '512'], ['--workers', '4'], ['--skip-images'],
-                       ['--drop-cameras', 'C0001'], ['--resume-validation', 'quick'],
-                       ['--calibration', 'other.json'], ['--jpeg-quality', '80'], ['--verbose']):
-            args, error = self.parse('--dataset-kind', 'thuman', *option)
-            self.assertIsNone(args, option)
-            self.assertIn(option[0], error)
-            self.assertIn('--dataset-kind vci', error)
-        args, error = self.parse('--dataset-kind', 'thuman', '--smplx-source', 'existing', '--device', '0')
-        self.assertIsNotNone(args, error)
-
-    def test_vci_defaults_and_existing_smplx_rejection(self):
+    def test_vci_defaults_and_removed_options(self):
         args, _ = self.parse()
-        self.assertEqual(args.smplx_source, 'mamma')
         self.assertFalse(hasattr(args, 'mask_source'))
-        args, error = self.parse('--smplx-source', 'existing')
-        self.assertIsNone(args)
-        self.assertIn('--dataset-kind thuman', error)
+        # Other datasets are refit through capture-reprocess, not a dataset-kind switch.
+        for removed in (['--dataset-kind', 'thuman'], ['--smplx-source', 'existing']):
+            self.assertIsNone(self.parse(*removed)[0], removed)
+        # Existing job files still pass the only remaining values.
+        args, error = self.parse('--dataset-kind', 'vci', '--smplx-source', 'mamma')
+        self.assertIsNotNone(args, error)
         for removed in (['--smplx-source', 'auto'], ['--mhr-visualize'], ['--mask-source', 'existing']):
             self.assertIsNone(self.parse(*removed)[0], removed)

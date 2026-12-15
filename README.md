@@ -27,26 +27,28 @@ The input parent contains a directory per recording with `calibration_dome.json`
 and `frame_*` directories. See the [data contract](docs/schema.md). Model and
 stage coverage depends on the installed environments and requested options.
 
-To import a sequence with known camera and frame IDs:
+To refit another dataset that Multiview Data can read (THuman4, DNA-Rendering,
+DanceNet3D, TalkBody4D, 4D-DRESS, ActorsHQ or processed VCI subjects), use
+`capture-reprocess`; see [the examples](examples/README.md#reprocess-part-of-a-native-dataset).
+Each sequence is read through the uniform reader, staged as temporary lossless
+media (undistorted where the source has distortion) and processed by the normal
+VCI pipeline, so it gets the same fits and annotations as a VCI capture. The
+subject manifest links imported IDs to local IDs.
 
-```bash
-./run.sh capture-reprocess dna /data/dna/Part1 /data/reprocessed \
-  --subject example-sequence --cameras 00 08 16 24 --frames 0 1 2 3 -- \
-  --workers 4 --mhr-source none --skip-smplx-to-mhr --no-semantic-parsing
-```
+Dataset notes:
 
-Pass the dataset's actual sequence, camera and frame IDs. Use
-`./run.sh capture-reprocess --help` for the import options and `./run.sh capture-process --help`
-for processing options after `--`. Imports require synchronized images, masks
-and calibration and write to a separate root. The importer uses temporary
-lossless media, undistorts using the source coefficients where applicable,
-links imported IDs to local IDs in the subject manifest, and calls the normal
-converter. Missing views are allowed when each selected frame and camera has at
-least one valid pair. The fitting stages may require additional view coverage.
-Trusted 4D-DRESS input requires `--trusted-pickles`.
+- DNA-Rendering is read from its `.smc` files; set `DNA_RENDERING_SAMPLE_CODE`
+  to the official sample code.
+- DanceNet3D ships as videos with COLMAP calibration. Extract it once with
+  `python scripts/datasets/process_dancenet3d.py <raw> <extracted> --session s4`,
+  then refit `<extracted>` with `capture-reprocess dancenet3d`.
+- 4D-DRESS input requires `--trusted-pickles`.
+- `--dry-run` indexes every camera's frames; on large datasets combine it with `--subjects`.
 
-The specialized THuman copy, DNA and DanceNet3D processing commands remain
-available during migration. GPU stages can be disabled independently, with
-baseline MAMMA and fit metrics required for a completed VCI run. For resumable
+GPU stages can be disabled independently, with
+baseline MAMMA and fit metrics required for a completed VCI run. VCI runs also
+write a confidence-filtered MAMMA fit and a semantic refinement of it
+(`smpl_params_semantic.npz`, see [operations](docs/operations.md#semantic-smpl-x-refinement)).
+For resumable
 processing and validation, see [operations](docs/operations.md). Run one
 recording on a scheduler with [the job example](examples/processing-job.json).

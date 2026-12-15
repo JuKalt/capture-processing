@@ -9,6 +9,9 @@ def requested_fits(args):
     fits = ['smplx']
     if requested(args):
         fits.append('smplx_confidence')
+    from capture_processing.utils.mamma_semantic_fit import requested as semantic_requested
+    if semantic_requested(args):
+        fits.append('smplx_semantic')
     if getattr(args, 'mhr_source', 'none') != 'none':
         fits.append('mhr')
     conversion = getattr(args, 'smplx_mhr_options', None)
@@ -93,14 +96,14 @@ def validate_subject(subject, required=('media', 'smplx', 'metrics'), *, deep=Fa
                             if image.size != mask.size:
                                 raise ValueError('Image/mask dimensions differ')
                 if deep:
-                    from capture_processing.core.vci_resume import _file_digest
+                    from capture_processing.utils.stage_cache import file_digest
                     for path in (subject / '.media_state').rglob('*.json'):
                         receipt = json.loads(path.read_text())
                         for name, record in receipt['outputs'].items():
                             output = (subject / name).resolve()
-                            if not output.is_relative_to(subject) or _file_digest(output) != record['sha256']:
+                            if not output.is_relative_to(subject) or file_digest(output) != record['sha256']:
                                 raise ValueError('Media receipt content mismatch')
-            elif stage in ('smplx', 'smplx_confidence'):
+            elif stage in ('smplx', 'smplx_confidence', 'smplx_semantic'):
                 with np.load(subject / FIT_FILES[stage], allow_pickle=False) as data:
                     count = len(data['transl'])
                 if count <= 0 or not valid_smplx(subject / FIT_FILES[stage], count):
@@ -109,6 +112,10 @@ def validate_subject(subject, required=('media', 'smplx', 'metrics'), *, deep=Fa
                     from capture_processing.utils.mamma_additional_fit import confidence_fit_complete
                     if not confidence_fit_complete(subject):
                         raise ValueError('Incomplete confidence fit artifacts')
+                if stage == 'smplx_semantic':
+                    from capture_processing.utils.mamma_semantic_fit import semantic_fit_complete
+                    if not semantic_fit_complete(subject):
+                        raise ValueError('Incomplete semantic refinement artifacts')
             elif stage == 'mhr':
                 if not is_mhr_params_complete(subject / FIT_FILES[stage]):
                     raise ValueError('Incomplete MHR parameters')
@@ -119,6 +126,10 @@ def validate_subject(subject, required=('media', 'smplx', 'metrics'), *, deep=Fa
                 fits = [name for name in required if name in FIT_FILES]
                 if not cached_metrics_complete(subject, fits or ['smplx']):
                     raise ValueError('Incomplete, stale, or limited fit metrics')
+            elif stage == 'keypoints':
+                from capture_processing.utils.sapiens_keypoints import keypoints_complete
+                if not keypoints_complete(subject):
+                    raise ValueError('Incomplete Sapiens2 keypoints or changed images, masks or settings')
             elif stage == 'semantics':
                 if not semantic_complete(subject, SemanticOptions(verify=deep)):
                     raise ValueError('Incomplete semantic labels or incompatible semantic settings')

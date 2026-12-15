@@ -10,6 +10,7 @@ import zipfile
 from capture_processing.core.processing_log import CONVERSION_STEPS, load_processing_log
 from multiview_data.processed import ANNOTATION_PATHS
 from capture_processing.utils.preprocessing_provenance import content_identity
+from capture_processing.utils.stage_cache import atomic_json, read_json
 from capture_processing.core.processing_log import mark_step_complete, save_processing_log
 from capture_processing.utils.subject_lock import subject_locked
 
@@ -52,17 +53,15 @@ def _derived_fields(subject, log):
     products = {name: relative for name, relative in {
         'images':'images', 'masks':'masks', 'calibration':'calibration.json',
         'camera_id_mapping':'camera_id_mapping.json', 'smplx':'smpl_params.npz',
-        'mhr':'mhr_params.npz', **ANNOTATION_PATHS}.items()
+        'mhr':'mhr_params.npz', 'smplx_semantic':'smpl_params_semantic.npz', 'keypoints':'sapiens_keypoints',
+        **ANNOTATION_PATHS}.items()
         if name != 'subject_manifest' and (subject / relative).exists()}
+    mapping = read_json(subject / 'camera_id_mapping.json')
     try:
-        mapping = json.loads((subject / 'camera_id_mapping.json').read_text())
-    except (OSError, ValueError):
-        mapping = {}
-    try:
-        metrics = json.loads((subject / 'fit_metrics.json').read_text())
         coverage = {name: {key: fit.get(key) for key in ('status','finite_frames','total_frames',
-                    'expected_frames','coverage_fraction')} for name, fit in metrics.get('fits', {}).items()}
-    except (OSError, ValueError, TypeError, AttributeError):
+                    'expected_frames','coverage_fraction')}
+                    for name, fit in read_json(subject / 'fit_metrics.json').get('fits', {}).items()}
+    except (TypeError, AttributeError):
         coverage = {}
     project = Path(__file__).resolve().parents[2]
     try:
@@ -98,6 +97,10 @@ def _derived_fields(subject, log):
     from capture_processing.utils.semantic_parsing import MODEL_ID, MODEL_REVISION, MODEL_HASHES
     semantic_provenance = ({'model_id': MODEL_ID, 'revision': MODEL_REVISION,
                             'sha256': MODEL_HASHES} if (subject / 'semantic_parsing').is_dir() else None)
+    from capture_processing.utils import sapiens_keypoints as keypoint_model
+    if semantic_provenance is not None and (subject / keypoint_model.ROOT).is_dir():
+        semantic_provenance['keypoints'] = {'model_id': keypoint_model.MODEL_ID, 'revision': keypoint_model.MODEL_REVISION,
+                                            'sha256': keypoint_model.MODEL_HASHES}
     pipeline_code = {name: content_identity(project / name) for name in (
         'capture_processing/core/vci_pipeline.py', 'capture_processing/core/vci_resume.py',
         'capture_processing/utils/preprocessing_validation.py', 'capture_processing/utils/subject_validation.py',
@@ -115,11 +118,7 @@ def write_subject_manifest(subject, args, *, result='complete', error=None):
     subject = Path(subject).resolve()
     source = args.input_path.expanduser().resolve()
     calibration_path = source / args.calibration
-    try:
-        calibration = json.loads(calibration_path.read_text())
-    except (OSError, ValueError):
-        calibration = {}
-    calibration = calibration if isinstance(calibration, dict) else {}
+    calibration = read_json(calibration_path)
     meta = calibration.get('meta', {})
     meta = meta if isinstance(meta, dict) else {}
     try:
@@ -173,7 +172,6 @@ def _write(subject, manifest):
     output = subject / 'subject_manifest.json'
     text = json.dumps(manifest, indent=2, allow_nan=False) + '\n'
     if not output.is_file() or output.read_text() != text:
-        from capture_processing.utils.semantic_parsing import atomic_json
         atomic_json(output, manifest)
     return output
 
@@ -195,12 +193,8 @@ def record_backfill(subject, steps, operation):
         if requested is not None and step not in requested:
             requested.append(step)
     save_processing_log(subject, log)
-    path = subject / 'subject_manifest.json'
-    try:
-        manifest = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return None
-    if not isinstance(manifest, dict) or manifest.get('schema_version') != SCHEMA_VERSION:
+    manifest = read_json(subject / 'subject_manifest.json')
+    if manifest.get('schema_version') != SCHEMA_VERSION:
         return None
     derived = _derived_fields(subject, log)
     manifest.update(stages=derived['stages'], products=derived['products'],

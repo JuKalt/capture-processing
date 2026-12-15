@@ -58,6 +58,19 @@ fit coverage and the manifest's source/fit frame IDs separately.
   hand, so the export adds that mean. Older MAMMA exports without the key are
   converted on the next pipeline run, without refitting.
 - `smpl_params_confidence.npz`: the independent confidence-filtered variant.
+- `smpl_params_semantic.npz`: the confidence-filtered fit refined against the
+  semantic labels, capture masks and MAMMA's landmarks, in the same format.
+  Body shape is unchanged.
+  - `refined_frame_ids`: frames the refinement processed.
+  - `reverted_frame_ids`: frames where the optional safety check kept the confidence fit.
+  - `mamma_semantic_output/refine_report.json`: limb resets, per-chunk losses,
+    landmark residuals and hand/foot bone angle errors (`extremity_errors_deg`)
+    before and after each step. `mamma_semantic_fit.json` holds its signature and artifacts.
+- `sapiens_keypoints/<camera>.npz`: Sapiens2 308-keypoint whole-body detections
+  per view (`frame_ids`, `keypoints` in native pixels, `scores`, `person`,
+  `boxes`, and `valid`: a person is in view, the keypoint is away from the image
+  border and on or next to the mask). `manifest.json` holds per-camera
+  signatures. The refinement uses the hand and foot keypoints.
 - `mhr_params.npz`: SAM3D estimates with explicit `frame_ids`, view counts,
   reference cameras, checkpoint/completion state and diagnostics. Model fields
   retain SAM3D's parameter conventions; world projection needs its recorded
@@ -79,7 +92,7 @@ fit coverage and the manifest's source/fit frame IDs separately.
   records its error and cannot set manifest `complete` to true.
   `provenance.repository_dirty` is true when tracked code differed from
   `repository_revision` (null outside a git checkout). The standalone backfill
-  tools (`fit_mamma_confidence`, `parse_subject_semantics`) mark their stages in
+  tools (`fit_mamma_confidence`, `parse_subject_semantics`, `fit_semantic_refinement`) mark their stages in
   the processing log and refresh stages, products, coverage and fit/semantic
   provenance of an existing manifest, appending to `provenance.backfills`; source,
   timeline and configuration still describe the last full pipeline run.

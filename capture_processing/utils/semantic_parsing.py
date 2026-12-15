@@ -12,7 +12,8 @@ import shlex
 import subprocess
 import sys
 import zipfile
-from capture_processing.utils.stage_cache import file_stamp
+# atomic_json/read_json/file_digest are re-exported for the workers and setup scripts.
+from capture_processing.utils.stage_cache import atomic_json, file_digest, file_stamp, read_json  # noqa: F401
 
 PROJECT = Path(__file__).resolve().parents[2]
 MODEL_ID = 'facebook/sapiens2-seg-1b'
@@ -93,25 +94,6 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def atomic_json(path, value):
-    path = Path(path)
-    import uuid
-    tmp = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
-    try:
-        tmp.write_text(json.dumps(value, indent=2, allow_nan=False) + '\n')
-        tmp.replace(path)
-    finally:
-        tmp.unlink(missing_ok=True)
-
-
-def read_json(path):
-    try:
-        value = json.loads(Path(path).read_text())
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
 def inventory(subject):
     """Pair legacy numeric and prefixed VCI names by camera and numeric frame ID."""
     subject = Path(subject)
@@ -152,21 +134,55 @@ def inventory(subject):
     return views
 
 
-def verify_model_assets(model_path):
-    """Only inference needs model files; cache checks/repairs remain portable across workers."""
+def check_model_assets(model_path, model_id, revision, files, hashes, *, label='Sapiens2',
+                       label_schema=None, hint='.'):
+    """Check a Sapiens2 snapshot against its setup receipt; files re-hash only when their size/mtime changed."""
     model = Path(model_path).expanduser().resolve()
     record = read_json(model / 'vci_model.json')
-    if (record.get('model_id') != MODEL_ID or record.get('revision') != MODEL_REVISION
-            or record.get('label_schema') != 'sapiens2_dome29' or record.get('sha256') != MODEL_HASHES):
-        raise ValueError(f'Unverified/missing Sapiens2 assets at {model}. '
-                         'Run bash scripts/setup/setup_semantic_parsing_env.sh; upstream stages are untouched.')
-    for name in MODEL_FILES:
+    if (record.get('model_id') != model_id or record.get('revision') != revision
+            or (label_schema is not None and record.get('label_schema') != label_schema)
+            or record.get('sha256') != hashes):
+        raise ValueError(f'Unverified/missing {label} assets at {model}. '
+                         f'Run bash scripts/setup/setup_semantic_parsing_env.sh{hint}')
+    for name in files:
         path = model / name
         stamp = file_stamp(path)
         if stamp is None or stamp[1] <= 0:
-            raise ValueError(f'Missing Sapiens2 asset: {path}')
-        if record.get('verified_files', {}).get(name) != stamp[1:] and file_digest(path) != MODEL_HASHES[name]:
-            raise ValueError(f'Corrupted Sapiens2 asset: {path}; rerun model setup')
+            raise ValueError(f'Missing {label} asset: {path}')
+        if record.get('verified_files', {}).get(name) != stamp[1:] and file_digest(path) != hashes[name]:
+            raise ValueError(f'Corrupted {label} asset: {path}; rerun model setup')
+
+
+def verify_model_assets(model_path):
+    """Only inference needs model files; cache checks/repairs remain portable across workers."""
+    check_model_assets(model_path, MODEL_ID, MODEL_REVISION, MODEL_FILES, MODEL_HASHES,
+                       label_schema='sapiens2_dome29', hint='; upstream stages are untouched.')
+
+
+def run_worker(subject, root, options, module, label, failure):
+    """Run a Sapiens2 worker module on one subject, offline, logging to ``root/run.log``."""
+    import uuid
+    env = os.environ.copy()
+    env.update(PYTHONPATH=str(PROJECT) + os.pathsep + env.get('PYTHONPATH', ''),
+               PYTHONUNBUFFERED='1', HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1',
+               OMP_NUM_THREADS='2', OPENBLAS_NUM_THREADS='2')
+    if options.device and options.device not in ('cpu', 'cuda'):
+        from capture_processing.utils.mamma import _apply_mamma_device_env
+        _apply_mamma_device_env(env, options.device)
+    request = root / f'request.{uuid.uuid4().hex}.json'
+    # Concurrent launches get distinct requests; the worker locks stage outputs.
+    atomic_json(request, asdict(options))
+    print(f'{label}: {root / "run.log"}', flush=True)
+    try:
+        with (root / 'run.log').open('a') as output:
+            subprocess.run([*shlex.split(options.python), '-m', module,
+                            '--subject-root', str(subject), '--request', str(request)],
+                           cwd=PROJECT, env=env, stdout=output, stderr=subprocess.STDOUT, check=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise RuntimeError(f'{failure}; completed upstream stages remain reusable. '
+                           f'See {root / "run.log"}; setup: bash scripts/setup/setup_semantic_parsing_env.sh') from exc
+    finally:
+        request.unlink(missing_ok=True)
 
 
 def signatures(subject, options):
@@ -184,14 +200,6 @@ def signatures(subject, options):
         'fusion': code('capture_processing/utils/semantic_fusion.py'), 'geometry_code': code('capture_processing/utils/semantic_geometry.py'),
         'worker': code('capture_processing/tools/run_semantic_parsing.py'), 'schema': code('capture_processing/utils/semantic_schema.py')})
     return raw, fusion, geometry
-
-
-def file_digest(path):
-    h = hashlib.sha256()
-    with Path(path).open('rb') as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b''):
-            h.update(block)
-    return h.hexdigest()
 
 
 def source_hashes(view):
@@ -279,14 +287,11 @@ def ensure_semantic_parsing(subject, args):
     options = args if isinstance(args, SemanticOptions) else options_from_args(args)
     if not options.enabled:
         return
-    return _ensure_semantic_parsing(subject, args)
+    return _ensure_semantic_parsing(subject, options)
 
 
 @subject_locked
-def _ensure_semantic_parsing(subject, args):
-    options = args if isinstance(args, SemanticOptions) else options_from_args(args)
-    if not options.enabled:
-        return
+def _ensure_semantic_parsing(subject, options):
     from capture_processing.utils.mamma_additional_fit import _avoid_hugepage_stalls
     _avoid_hugepage_stalls()
     subject = Path(subject).resolve()
@@ -301,28 +306,8 @@ def _ensure_semantic_parsing(subject, args):
     inventory(subject)
     root = subject / ROOT
     root.mkdir(parents=True, exist_ok=True)
-    env = os.environ.copy()
-    env.update(PYTHONPATH=str(PROJECT) + os.pathsep + env.get('PYTHONPATH', ''),
-               PYTHONUNBUFFERED='1', HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1',
-               OMP_NUM_THREADS='2', OPENBLAS_NUM_THREADS='2')
-    if options.device and options.device not in ('cpu', 'cuda'):
-        from capture_processing.utils.mamma import _apply_mamma_device_env
-        _apply_mamma_device_env(env, options.device)
-    import uuid
-    request = root / f'request.{uuid.uuid4().hex}.json'
-    # Concurrent launches get distinct requests; the worker locks stage outputs.
-    atomic_json(request, asdict(options))
-    print(f'Semantic parsing: {root / "run.log"}', flush=True)
-    try:
-        with (root / 'run.log').open('a') as output:
-            subprocess.run([*shlex.split(options.python), '-m', 'capture_processing.tools.run_semantic_parsing',
-                            '--subject-root', str(subject), '--request', str(request)],
-                           cwd=PROJECT, env=env, stdout=output, stderr=subprocess.STDOUT, check=True)
-    except (OSError, subprocess.CalledProcessError) as exc:
-        raise RuntimeError(f'Semantic parsing failed; completed upstream stages remain reusable. '
-                           f'See {root / "run.log"}; setup: bash scripts/setup/setup_semantic_parsing_env.sh') from exc
-    finally:
-        request.unlink(missing_ok=True)
+    run_worker(subject, root, options, 'capture_processing.tools.run_semantic_parsing',
+               'Semantic parsing', 'Semantic parsing failed')
     from dataclasses import replace
     if not semantic_complete(subject, replace(options, force=False)):
         raise RuntimeError(f'Semantic outputs failed completion validation: {root}')

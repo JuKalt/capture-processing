@@ -15,19 +15,13 @@ MASKS_DIR = "masks"
 
 def _save_jpeg_if_changed(image, path, quality):
     """Atomically replace changed bytes; preserve downstream caches for identical output."""
-    import hashlib
     import uuid
+    from .stage_cache import file_digest
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
-    def digest(file):
-        h = hashlib.sha256()
-        with file.open('rb') as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-                h.update(chunk)
-        return h.digest()
     try:
         image.save(temporary, 'JPEG', quality=quality, optimize=False)
-        if not path.is_file() or digest(path) != digest(temporary):
+        if not path.is_file() or file_digest(path) != file_digest(temporary):
             temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)

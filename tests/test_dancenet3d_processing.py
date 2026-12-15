@@ -185,7 +185,6 @@ class DanceNet3DProcessingTests(unittest.TestCase):
                 cameras=None,
                 extracted_root=None,
                 skip_extraction=False,
-                skip_smplx=True,
                 max_frames=None,
                 parallel=1,
             )
@@ -292,7 +291,7 @@ class DanceNet3DProcessingTests(unittest.TestCase):
 
             self.assertIn("1/4 images (25.0%)", output.getvalue())
 
-    def test_multiview_colmap_data_is_canonicalized_and_sent_to_mamma(self) -> None:
+    def test_multiview_colmap_data_is_laid_out_for_reprocessing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             dataset = root / "DanceNet3D"
@@ -343,12 +342,6 @@ class DanceNet3DProcessingTests(unittest.TestCase):
                     image.write_bytes(b"image")
                     mask.write_bytes(b"mask")
 
-            calls = []
-
-            def fake_mamma(subject_root: Path, **kwargs) -> None:
-                calls.append((subject_root, kwargs))
-                (subject_root / "smpl_params.npz").write_bytes(b"smplx")
-
             args = argparse.Namespace(
                 dataset_root=dataset,
                 output_root=output,
@@ -357,18 +350,10 @@ class DanceNet3DProcessingTests(unittest.TestCase):
                 cameras=None,
                 extracted_root=extracted,
                 skip_extraction=True,
-                skip_smplx=False,
                 max_frames=1,
                 parallel=1,
-                mamma_repo_path=None,
-                mamma_preset=None,
-                mamma_out_tag="dancenet3d",
-                mamma_python="mamma-python",
-                mamma_force=False,
-                mamma_workers=2,
-                device="cuda:1",
             )
-            subjects = process_dancenet3d(args, smplx_runner=fake_mamma)
+            subjects = process_dancenet3d(args)
 
             self.assertEqual(subjects, [output / "s4_Dance"])
             subject = subjects[0]
@@ -377,16 +362,6 @@ class DanceNet3DProcessingTests(unittest.TestCase):
             )
             self.assertTrue(
                 (subject / "masks" / "cam01" / "00000000.png").is_symlink()
-            )
-            self.assertTrue(
-                (
-                    subject
-                    / "mamma_input_masks"
-                    / "images"
-                    / "cam00"
-                    / "masks"
-                    / "mask_0000_01.png"
-                ).is_symlink()
             )
             self.assertFalse(
                 (subject / "images" / "cam00" / "00000001.png").exists()
@@ -398,11 +373,7 @@ class DanceNet3DProcessingTests(unittest.TestCase):
             calibration = json.loads((subject / "calibration.json").read_text())
             self.assertEqual(calibration["cam00"]["K"][0], 1000.0)
             self.assertEqual(calibration["cam01"]["T"], [1.0, 2.0, 3.0])
-            self.assertEqual(len(calls), 1)
-            self.assertEqual(calls[0][0], subject)
-            self.assertEqual(calls[0][1]["smplx_source"], "mamma")
-            self.assertEqual(calls[0][1]["device"], "cuda:1")
-            self.assertTrue((subject / "smpl_params.npz").is_file())
+            self.assertFalse((subject / "smpl_params.npz").exists())
 
 
 if __name__ == "__main__":

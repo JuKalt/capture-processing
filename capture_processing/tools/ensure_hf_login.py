@@ -18,6 +18,17 @@ def token_format_ok(token):
     return bool(token and token.isascii() and all(33 <= ord(c) < 127 for c in token))
 
 
+def display_name(user):
+    return user.get("name") or user.get("fullname") or "authenticated user"
+
+
+ACCESS = ("The processing model downloads need authorized Hugging Face access.\n"
+          f"  Request/access page: {MODEL_URL}\n"
+          f"  Semantic model access: {SEMANTIC_MODEL_URL}\n"
+          f"  Login page: {LOGIN_URL}\n"
+          f"  Token page: {TOKEN_URL}")
+
+
 def main() -> None:
     try:
         from huggingface_hub import login, whoami
@@ -39,10 +50,8 @@ def main() -> None:
             raise
         user = None
 
-
     if user:
-        name = user.get("name") or user.get("fullname") or "authenticated user"
-        print(f"Hugging Face authentication found for: {name}")
+        print(f"Hugging Face authentication found for: {display_name(user)}")
         return
 
     if env_token:
@@ -52,20 +61,9 @@ def main() -> None:
         )
 
     if not sys.stdin.isatty():
-        raise SystemExit(
-            "The processing model downloads need authorized Hugging Face access.\n"
-            f"  Request/access page: {MODEL_URL}\n"
-            f"  Semantic model access: {SEMANTIC_MODEL_URL}\n"
-            f"  Login page: {LOGIN_URL}\n"
-            f"  Token page: {TOKEN_URL}\n"
-            "Run the installer interactively or provide an authorized HF_TOKEN."
-        )
+        raise SystemExit(ACCESS + "\nRun the installer interactively or provide an authorized HF_TOKEN.")
 
-    print("The processing model downloads need authorized Hugging Face access.")
-    print(f"  Request/access page: {MODEL_URL}")
-    print(f"  Semantic model access: {SEMANTIC_MODEL_URL}")
-    print(f"  Login page: {LOGIN_URL}")
-    print(f"  Token page: {TOKEN_URL}")
+    print(ACCESS)
     for attempt in range(MAX_ATTEMPTS):
         token = getpass.getpass("Hugging Face read token: ").strip()
         if token_format_ok(token):
@@ -76,8 +74,7 @@ def main() -> None:
                     raise
             else:
                 login(token=token, add_to_git_credential=False)
-                name = user.get("name") or user.get("fullname") or "authenticated user"
-                print(f"Hugging Face authentication saved for: {name}")
+                print(f"Hugging Face authentication saved for: {display_name(user)}")
                 return
         remaining = MAX_ATTEMPTS - attempt - 1
         if remaining:

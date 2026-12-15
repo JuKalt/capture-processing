@@ -70,6 +70,27 @@ class SmplxHandsTests(unittest.TestCase):
             smplx_hands.normalize_subject_hands(self.subject, self.repo)
         self.assertEqual(json.loads((self.subject / MANIFEST).read_text())['signature'], 'older-inputs')
 
+    def test_baseline_diagnostics_follow_the_converted_export(self):
+        import hashlib
+        digest = lambda: hashlib.sha256(self.path.read_bytes()).hexdigest()
+        sidecar = self.subject / 'smplx_fit_diagnostics.json'
+        metrics = {'reprojection_error': {'summary': {'count': 3, 'mean': 24.8}}}
+        sidecar.write_text(json.dumps({'source_sha256': digest(), 'metrics': metrics, 'unavailable': {}}))
+        before = digest()
+        with patch('capture_processing.utils.mamma_additional_fit.inputs', side_effect=OSError):
+            smplx_hands.normalize_subject_hands(self.subject, self.repo)
+        written = json.loads(sidecar.read_text())
+        self.assertNotEqual(digest(), before)
+        self.assertEqual(written['source_sha256'], digest())
+        self.assertEqual(written['metrics'], metrics)
+
+    def test_unrelated_diagnostics_are_not_resigned(self):
+        sidecar = self.subject / 'smplx_fit_diagnostics.json'
+        sidecar.write_text(json.dumps({'source_sha256': 'another-fit', 'metrics': {}}))
+        with patch('capture_processing.utils.mamma_additional_fit.inputs', side_effect=OSError):
+            smplx_hands.normalize_subject_hands(self.subject, self.repo)
+        self.assertEqual(json.loads(sidecar.read_text())['source_sha256'], 'another-fit')
+
     def test_flat_marker_is_numeric_for_array_consumers(self):
         smplx_hands.convert_mamma_hands(self.path, smplx_hands.mamma_hands_mean(self.repo))
         with np.load(self.path, allow_pickle=False) as data:

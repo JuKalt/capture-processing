@@ -29,7 +29,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from capture_processing.utils.stage_cache import subject_inputs  # noqa: E402
+from capture_processing.utils.stage_cache import atomic_json, rewrite_npz, subject_inputs  # noqa: E402
 from capture_processing.utils.subject_lock import SubjectBusyError, subject_lock  # noqa: E402
 
 RENDERINGS = (('mhr_visualization', 'mhr', 'mhr_params.npz'),
@@ -47,21 +47,14 @@ def not_older(artifact, inputs):
 def write_json(path, value, indent=2):
     """Atomic rewrite that keeps the artifact's mtime (its freshness evidence)."""
     stat = path.stat()
-    temporary = path.with_name(path.name + '.migrate-tmp')
-    temporary.write_text(json.dumps(value, indent=indent, allow_nan=False) + '\n')
-    temporary.replace(path)
+    atomic_json(path, value, indent=indent)
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
 
 
 def resign_npz(path, key, signature):
     import numpy as np
     stat = path.stat()
-    with np.load(path, allow_pickle=False) as data:
-        arrays = {name: data[name] for name in data.files}
-    arrays[key] = np.asarray(signature)
-    temporary = path.with_name(path.stem + '.migrate-tmp.npz')
-    np.savez(temporary, **arrays)
-    temporary.replace(path)
+    rewrite_npz(path, {key: np.asarray(signature)})
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
 
 
@@ -170,7 +163,7 @@ class Migration:
             write_json(path, manifest)
 
     def metrics(self, subject):
-        from capture_processing.utils.fit_metrics import FIT_FILES, _expected_ids, _fit
+        from capture_processing.utils.fit_metrics import FIT_FILES, OPTIONAL_FITS, _expected_ids, _fit
         from capture_processing.utils.silhouette_metrics import _cache_matches, silhouette_signatures
         from capture_processing.utils.stage_cache import fit_artifacts, metric_artifacts, metrics_signature
         path = subject / 'fit_metrics.json'
@@ -181,8 +174,8 @@ class Migration:
             return
         expected = _expected_ids(subject)
         fits = {kind: _fit(subject, kind, expected) for kind in FIT_FILES
-                if kind != 'smplx_confidence' or (subject / FIT_FILES[kind]).is_file()
-                or (subject / 'mamma_confidence_fit.json').is_file()}
+                if kind not in OPTIONAL_FITS or (subject / FIT_FILES[kind]).is_file()
+                or (subject / OPTIONAL_FITS[kind]).is_file()}
         views, _, reason, selection, signatures = silhouette_signatures(subject, fits, self.options)
         if reason:
             return

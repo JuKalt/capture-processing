@@ -12,7 +12,7 @@ import subprocess
 import zipfile
 
 from capture_processing.core.vci_resume import valid_smplx
-from capture_processing.utils.stage_cache import content_stamp, file_stamp
+from capture_processing.utils.stage_cache import atomic_json, content_stamp, file_digest, file_stamp, read_json
 
 KIND = 'smplx_confidence'
 PARAMS = 'smpl_params_confidence.npz'
@@ -23,6 +23,19 @@ PROJECT = Path(__file__).resolve().parents[2]
 def requested(args):
     return (getattr(args, 'mamma_confidence_fit', True)
             and getattr(args, 'smplx_source', 'mamma') == 'mamma')
+
+
+def add_backfill_arguments(parser, force_help):
+    """Options of the tools that add a follow-up fit to a processed subject."""
+    parser.add_argument('--subject-root', type=Path, required=True)
+    parser.add_argument('--mamma-python', default='conda run -n mamma python')
+    parser.add_argument('--mamma-repo-path', type=Path)
+    parser.add_argument('--mamma-out-tag', default='vci')
+    parser.add_argument('--device')
+    parser.add_argument('--force', action='store_true', help=force_help)
+    # Unset metric interpreters fall back to the checkouts' pixi environments (silhouette_metrics).
+    parser.add_argument('--mhr-python')
+    parser.add_argument('--official-python')
 
 
 def _assets(repo, original):
@@ -68,43 +81,86 @@ def inputs(subject, repo, tag):
     payload = {'version': 2, 'threshold': .5, 'max_reprojection_px': 50.,
                'inputs': [file_stamp(path) for path in paths],
                'models': [content_stamp(path) for path in models],
-               'dependencies': [hashlib.sha256(path.read_bytes()).hexdigest() for path in dependencies]}
+               'dependencies': [file_digest(path) for path in dependencies]}
     signature = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     return baseline, config, run_args, cap, landmarks, signature
 
 
-def _read_manifest(subject):
-    try:
-        value = json.loads((subject / MANIFEST).read_text())
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError):
-        return {}
+# Helpers shared with the semantic refinement (mamma_semantic_fit), which follows this fit.
+
+def _read_manifest(subject, name=MANIFEST):
+    return read_json(Path(subject) / name)
 
 
-def confidence_fit_complete(subject, repo=None, tag='vci'):
+def _write_manifest(subject, manifest, name=MANIFEST):
+    # Refinement reports can record NaN errors for extremities without keypoints.
+    atomic_json(Path(subject) / name, manifest, allow_nan=True)
+
+
+def _frame_count(subject):
+    """Frames of the baseline export; every follow-up fit must have as many."""
     import numpy as np
+    with np.load(Path(subject) / 'smpl_params.npz') as data:
+        return len(data['transl'])
+
+
+def _fit_env(args, *paths, **values):
+    """Environment for a MAMMA-interpreter process that imports this project (and ``paths``)."""
+    from capture_processing.utils.mamma import _mamma_subprocess_env, _apply_mamma_device_env
+    env = _mamma_subprocess_env()
+    env.update(PYTHONUNBUFFERED='1', **values)
+    env['PYTHONPATH'] = os.pathsep.join([str(PROJECT), *map(str, paths), env.get('PYTHONPATH', '')])
+    _apply_mamma_device_env(env, getattr(args, 'device', None))
+    return env
+
+
+def _fit_complete(subject, params, manifest, signature, required):
+    """A complete, current follow-up fit whose recorded artifacts are all unchanged.
+
+    ``signature`` computes the current input signature (None skips that check);
+    ``required`` is a set of artifact names or a function of the manifest.
+    """
+    from capture_processing.utils.smplx_hands import hands_flat
+    subject = Path(subject)
     try:
-        manifest = _read_manifest(subject)
-        from capture_processing.utils.smplx_hands import hands_flat
-        with np.load(subject / 'smpl_params.npz') as default:
-            count = len(default['transl'])
-        if (not manifest.get('complete') or not valid_smplx(subject / PARAMS, count)
-                or not hands_flat(subject / PARAMS)):
+        if (not manifest.get('complete') or not valid_smplx(subject / params, _frame_count(subject))
+                or not hands_flat(subject / params)):
             return False
-        if repo is not None and inputs(subject, repo, tag)[-1] != manifest['signature']:
+        if signature is not None and signature() != manifest['signature']:
             return False
         artifacts = manifest.get('artifacts', {})
-        root = Path('mamma_confidence_output')
-        folder = root / 'ma_3d' / tag / subject.name / 'images'
-        viz = root / 'ma_vis' / tag / subject.name / 'images'
-        required = {PARAMS, 'smplx_confidence_fit_diagnostics.json',
-                    str(folder / 'smplx_params_body_id-00.npz'), str(folder / 'verts_joints_body_id-00.npz'),
-                    str(viz / 'scene.rrd'), str(viz / 'preview.mp4')}
-        required.update(str(viz / 'overlay' / name) for name in manifest.get('overlay_files', []))
-        return bool(manifest.get('overlay_files')) and required <= artifacts.keys() and all(stamp is not None and stamp[1] > 0 and
+        required = required(manifest) if callable(required) else required
+        return required <= artifacts.keys() and all(stamp is not None and stamp[1] > 0 and
                     file_stamp(subject / name) == stamp for name, stamp in artifacts.items())
     except (OSError, ValueError, KeyError, TypeError, IndexError, zipfile.BadZipFile):
         return False
+
+
+def _validate_metrics(subject, report_path, kind, label):
+    """A successful pipeline exit must include the fit's requested metrics."""
+    from capture_processing.utils.stage_cache import fit_artifacts
+    report = json.loads(Path(report_path).read_text())
+    fit = report.get('fits', {}).get(kind, {})
+    if (not report.get('complete') or fit.get('status') != 'complete'
+            or report.get('fit_artifacts') != fit_artifacts(subject)
+            or 'reprojection_error' not in fit.get('metrics', {})
+            or 'silhouette_iou' not in fit.get('metrics', {})):
+        raise RuntimeError(f'{label} metrics are incomplete; rerun to compute only missing metrics: {report_path}')
+
+
+def confidence_fit_complete(subject, repo=None, tag='vci'):
+    subject = Path(subject)
+    manifest = _read_manifest(subject)
+    root = Path('mamma_confidence_output')
+    folder = root / 'ma_3d' / tag / subject.name / 'images'
+    viz = root / 'ma_vis' / tag / subject.name / 'images'
+    def required(manifest):
+        return {PARAMS, 'smplx_confidence_fit_diagnostics.json',
+                str(folder / 'smplx_params_body_id-00.npz'), str(folder / 'verts_joints_body_id-00.npz'),
+                str(viz / 'scene.rrd'), str(viz / 'preview.mp4'),
+                *(str(viz / 'overlay' / name) for name in manifest.get('overlay_files', []))}
+    signature = (lambda: inputs(subject, repo, tag)[-1]) if repo is not None else None
+    return bool(manifest.get('overlay_files')) and _fit_complete(subject, PARAMS, manifest, signature, required)
 
 
 def _valid_upstream(folder, count):
@@ -141,11 +197,8 @@ def ensure_confidence_fit(subject, args):
 
 @subject_locked
 def _ensure_confidence_fit(subject, args):
-    if not requested(args):
-        return
     _avoid_hugepage_stalls()
-    import numpy as np
-    from capture_processing.utils.mamma import resolve_mamma_repo, _mamma_subprocess_env, _apply_mamma_device_env
+    from capture_processing.utils.mamma import resolve_mamma_repo
     from capture_processing.utils.smplx_utils import save_mamma_smpl_params
     from capture_processing.utils.smplx_hands import convert_mamma_hands, hands_flat, mamma_hands_mean
     from capture_processing.utils.fit_metrics import prepare_smplx_fit_diagnostics
@@ -170,10 +223,7 @@ def _ensure_confidence_fit(subject, args):
                 'max_reprojection_px': 50., 'baseline': str(baseline),
                 'observations': str(landmarks / 'images'), 'artifacts': previous.get('artifacts', {})}
     def persist():
-        path = subject / MANIFEST
-        tmp = path.with_suffix('.tmp')
-        tmp.write_text(json.dumps(manifest, indent=2) + '\n')
-        tmp.replace(path)
+        _write_manifest(subject, manifest)
     def changed(path):
         old = manifest['artifacts'].get(str(path.relative_to(subject)))
         return old is not None and old != file_stamp(path)
@@ -186,13 +236,9 @@ def _ensure_confidence_fit(subject, args):
     destination = folder.parent
     visualization = root / 'ma_vis' / tag / subject.name
     python = shlex.split(getattr(args, 'mamma_python', 'conda run -n mamma python'))
-    env = _mamma_subprocess_env()
-    env['PYTHONUNBUFFERED'] = '1'
+    env = _fit_env(args, repo)
     env.setdefault('NPY_MADVISE_HUGEPAGE', '0')
-    env['PYTHONPATH'] = os.pathsep.join([str(PROJECT), str(repo), env.get('PYTHONPATH', '')])
-    _apply_mamma_device_env(env, getattr(args, 'device', None))
-    with np.load(subject / 'smpl_params.npz') as data:
-        count = len(data['transl'])
+    count = _frame_count(subject)
     def run(command, cwd, log):
         print(f'Confidence-filtered MAMMA: {log.name}', flush=True)
         with log.open('w') as output:
@@ -260,12 +306,4 @@ def _ensure_confidence_fit(subject, args):
 
 
 def validate_confidence_metrics(subject, report_path):
-    """A successful pipeline exit must include the new fit's requested metrics."""
-    from capture_processing.utils.stage_cache import fit_artifacts
-    report = json.loads(Path(report_path).read_text())
-    fit = report.get('fits', {}).get(KIND, {})
-    if (not report.get('complete') or fit.get('status') != 'complete'
-            or report.get('fit_artifacts') != fit_artifacts(subject)
-            or 'reprojection_error' not in fit.get('metrics', {})
-            or 'silhouette_iou' not in fit.get('metrics', {})):
-        raise RuntimeError(f'Confidence-filtered fit metrics are incomplete; rerun to compute only missing metrics: {report_path}')
+    _validate_metrics(subject, report_path, KIND, 'Confidence-filtered fit')

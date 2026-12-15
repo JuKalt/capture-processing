@@ -28,6 +28,51 @@ def file_stamp(path):
     return [str(path.resolve()), stat.st_size, stat.st_mtime_ns]
 
 
+def atomic_json(path, value, *, indent=2, allow_nan=False):
+    """Replace a JSON file in one step; concurrent writers use distinct temporaries."""
+    import uuid
+    path = Path(path)
+    tmp = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
+    try:
+        tmp.write_text(json.dumps(value, indent=indent, allow_nan=allow_nan) + '\n')
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def read_json(path):
+    """A JSON object, or {} for missing, damaged or non-object files."""
+    try:
+        value = json.loads(Path(path).read_text())
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def file_digest(path):
+    """Streamed SHA-256 hex digest (no memoization; see content_digest)."""
+    h = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+def rewrite_npz(path, updates):
+    """Replace or add arrays of an archive, keeping the others.
+
+    ``updates`` is a dict or a function of the loaded arrays returning one.
+    """
+    import numpy as np
+    path = Path(path)
+    with np.load(path, allow_pickle=False) as data:
+        arrays = {name: data[name] for name in data.files}
+    arrays.update(updates(arrays) if callable(updates) else updates)
+    temporary = path.with_name(path.name + '.tmp.npz')
+    np.savez(temporary, **arrays)
+    temporary.replace(path)
+
+
 def _digest_cache():
     root = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache')
     return root / 'vci-dataset' / 'content-digests.json'
@@ -99,7 +144,9 @@ def fit_digest(path):
 
 def subject_inputs(subject, *, media=('images', 'masks'), fit_files=None):
     subject = Path(subject)
-    files = (sorted(subject.glob('*params.npz')) + [subject / 'smpl_params_confidence.npz', subject / 'smplx_fit_diagnostics.json', subject / 'smplx_confidence_fit_diagnostics.json']
+    files = (sorted(subject.glob('*params.npz')) + [subject / 'smpl_params_confidence.npz', subject / 'smpl_params_semantic.npz',
+                                                     subject / 'smplx_fit_diagnostics.json', subject / 'smplx_confidence_fit_diagnostics.json',
+                                                     subject / 'smplx_semantic_fit_diagnostics.json']
              if fit_files is None else [subject / name for name in fit_files])
     files += [subject / 'calibration.json']
     for name in media:
@@ -177,6 +224,7 @@ def metric_artifacts(subject):
 def fit_artifacts(subject):
     """Lightweight completion evidence for canonical fits and their diagnostics."""
     from capture_processing.utils.fit_metrics import FIT_FILES
-    names = [*FIT_FILES.values(), 'smplx_fit_diagnostics.json', 'smplx_confidence_fit_diagnostics.json']
+    names = [*FIT_FILES.values(), 'smplx_fit_diagnostics.json', 'smplx_confidence_fit_diagnostics.json',
+             'smplx_semantic_fit_diagnostics.json']
     return {name: file_stamp(Path(subject) / name) for name in names
             if (Path(subject) / name).is_file()}

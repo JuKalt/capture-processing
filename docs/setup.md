@@ -53,7 +53,10 @@ can update just one runtime. Choose `MAMMA_CUDA_PROFILE=blackwell` for the
 MAMMA CUDA 12.8 profile when your GPU requires it.
 
 For raw captures, the default run enables MAMMA baseline and confidence fitting,
-official SMPL-X-to-MHR conversion, SAM3D MHR, fit metrics and Sapiens2 labels.
+official SMPL-X-to-MHR conversion, SAM3D MHR, fit metrics, Sapiens2 labels and
+keypoints, and the semantic refinement. The Sapiens2 setup downloads both the
+segmentation and the 308-keypoint pose model (`models/sapiens2-pose-1b`, or
+`VCI_SAPIENS2_POSE_MODEL`).
 Explicit overrides and stage flags are documented by `./run.sh capture-process --help`.
 The converter detects the SAM3D Pixi interpreter in its checkout. Use
 `--mhr-python` to override it.

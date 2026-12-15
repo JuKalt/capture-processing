@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from pathlib import Path
+
+from ..utils.stage_cache import atomic_json, read_json
 
 PROCESSING_LOG_FILE = ".processing_log.json"
 
@@ -23,6 +24,8 @@ CONVERSION_STEPS = {
 PROCESSING_STEPS = {
     **CONVERSION_STEPS,
     "smplx_confidence": "Confidence-filtered SMPL-X fit and artifacts validated",
+    "sapiens_keypoints": "Sapiens2 hand and foot keypoints detected",
+    "smplx_semantic": "Semantic refinement of the confidence-filtered SMPL-X fit validated",
     "mhrfromsmplx": "Official SMPL-X to MHR conversion and visualization completed",
     "mhr": "SAM3D MHR fit and visualization completed",
     "fit_metrics": "Required shared-mask fit metrics validated",
@@ -32,14 +35,9 @@ PROCESSING_STEPS = {
 
 def load_processing_log(out_root: Path) -> dict:
     """Load the processing log for this object, or create an empty one."""
-    log_path = out_root / PROCESSING_LOG_FILE
-    if log_path.exists():
-        try:
-            log = json.loads(log_path.read_text())
-            if isinstance(log, dict) and isinstance(log.get("steps_completed"), dict):
-                return log
-        except (OSError, ValueError):
-            pass
+    log = read_json(out_root / PROCESSING_LOG_FILE)
+    if isinstance(log.get("steps_completed"), dict):
+        return log
     return {
         "started": datetime.now().isoformat(),
         "steps_completed": {},
@@ -50,10 +48,7 @@ def load_processing_log(out_root: Path) -> dict:
 def save_processing_log(out_root: Path, log: dict) -> None:
     """Save the processing log."""
     log["last_updated"] = datetime.now().isoformat()
-    path = out_root / PROCESSING_LOG_FILE
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(log, indent=2))
-    temporary.replace(path)
+    atomic_json(out_root / PROCESSING_LOG_FILE, log, allow_nan=True)
 
 
 def mark_step_complete(log: dict, step: str) -> None:

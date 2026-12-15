@@ -19,7 +19,6 @@ from capture_processing.core.processing_log import (
     PROCESSING_STEPS,
 )
 from capture_processing.core.vci_pipeline import run_dataset_creation
-from capture_processing.core.thuman_pipeline import run_thuman_dataset_creation
 from capture_processing.utils.devices import parse_device_pool
 from capture_processing.utils.smplx_mhr import add_conversion_arguments, options_from_args
 from capture_processing.utils.mhr import (
@@ -86,10 +85,6 @@ def _summarize_parallel_failure(exc: BaseException) -> str:
     return first_line if len(first_line) <= 240 else first_line[:237] + "..."
 
 
-THUMAN_IGNORED_OPTIONS = (
-    "calibration", "resize_long_edge", "jpeg_quality", "workers", "skip_images",
-    "drop_cameras", "resume_validation", "verbose",
-)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -102,9 +97,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "input_path",
         type=Path,
         help=(
-            "Input dataset root. For --dataset-kind vci, this is a parent containing "
-            "object subdirectories with frame_* folders. For thuman, this is a parent "
-            "containing subject directories with images/ and calibration.json."
+            "Parent containing recording directories with frame_* folders and a "
+            "calibration. To refit another dataset, use capture-reprocess."
         ),
     )
     parser.add_argument(
@@ -112,22 +106,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         help="Output parent directory; object folders will be created inside.",
     )
-    parser.add_argument(
-        "--dataset-kind",
-        choices=("vci", "thuman"),
-        default="vci",
-        help="Input dataset layout to process.",
-    )
+    # Accepted for existing job files; other datasets are refit with capture-reprocess.
+    parser.add_argument("--dataset-kind", choices=("vci",), default="vci", help=argparse.SUPPRESS)
+    parser.add_argument("--smplx-source", choices=("mamma",), default="mamma", help=argparse.SUPPRESS)
     parser.add_argument(
         "--calibration",
         default="calibration_dome.json",
         help="Source calibration filename inside each object directory.",
-    )
-    parser.add_argument(
-        "--smplx-source",
-        choices=("mamma", "existing"),
-        default="mamma",
-        help="Where smpl_params.npz should come from: fit with the local MAMMA checkout, or (THuman only) reuse the copied file.",
     )
     parser.add_argument(
         "--mamma-repo-path",
@@ -170,8 +155,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--mamma-confidence-fit", action=argparse.BooleanOptionalAction, default=True,
         help="Also fit confidence-filtered MAMMA alongside the default; reuse its 2D detections. Enabled by default.",
     )
+    parser.add_argument(
+        "--semantic-refinement", action=argparse.BooleanOptionalAction, default=True,
+        help="Refine the confidence-filtered fit with semantic labels, masks and limb resets into "
+             "smpl_params_semantic.npz. Needs the confidence fit and semantic parsing. Enabled by default.",
+    )
     from capture_processing.utils.semantic_parsing import add_arguments as add_semantic_arguments
     add_semantic_arguments(parser)
+    from capture_processing.utils.sapiens_keypoints import add_arguments as add_keypoint_arguments
+    add_keypoint_arguments(parser)
     add_conversion_arguments(parser)
     parser.add_argument(
         "--mhr-source",
@@ -290,15 +282,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Quick trusts logged media completion for immutable inputs; full validates every image/mask.",
     )
     args = parser.parse_args(argv)
-    if args.dataset_kind == "thuman":
-        # THuman subjects are copied as already-converted media; these options only
-        # affect VCI conversion and would otherwise be silently ignored.
-        ignored = [f"--{name.replace('_', '-')}" for name in THUMAN_IGNORED_OPTIONS
-                   if getattr(args, name) != parser.get_default(name)]
-        if ignored:
-            parser.error(f"{', '.join(ignored)} only appl{'ies' if len(ignored) == 1 else 'y'} to --dataset-kind vci")
-    elif args.smplx_source == "existing":
-        parser.error("--smplx-source existing is only supported with --dataset-kind thuman")
     if args.mhr_python is None:
         sam3d_path = args.mhr_repo_path or os.environ.get("SAM3D_BODY_RERUN_REPO")
         sam3d_repo = Path(sam3d_path).expanduser().resolve() if sam3d_path else default_sam3d_body_rerun_repo()
@@ -324,43 +307,15 @@ def _find_object_directories(parent: Path) -> list[Path]:
     return objects
 
 
-def run_batch_dataset_creation(
-    input_path: Path,
-    out_dir: Path,
-    calibration: str,
-    smplx_source: str,
-    mamma_repo_path: Path | None,
-    mamma_preset: Path | None,
-    mamma_out_tag: str,
-    mamma_python: str,
-    mamma_force: bool,
-    mhr_source: str,
-    mamma_workers: int,
-    mhr_repo_path: Path | None,
-    mhr_python: str,
-    mhr_max_frames: int | None,
-    mhr_iterations: int,
-    mhr_force: bool,
-    mhr_workers: int,
-    device: str | None,
-    devices: str | None,
-    resize_long_edge: int | None,
-    gpu_workers: int,
-    jpeg_quality: int,
-    workers: int,
-    skip_images: bool,
-    drop_cameras: list[str] | None,
-    max_subjects: int | None,
-    verbose: bool,
-    mamma_batch_size: int = 8,
-    smplx_mhr_options=None,
-    resume_validation="full",
-    mamma_confidence_fit=True,
-    semantic_options=None,
-) -> list[Path]:
+# Options that select or schedule subjects; every other option applies to each subject.
+BATCH_ONLY_OPTIONS = ("input_path", "out_dir", "device", "devices", "gpu_workers", "max_subjects", "verbose")
+
+
+def run_batch_dataset_creation(args: argparse.Namespace) -> list[Path]:
     """Process all object subdirectories. Return list of output paths."""
-    input_path = input_path.expanduser().resolve()
-    out_dir = out_dir.expanduser().resolve()
+    input_path = args.input_path.expanduser().resolve()
+    out_dir = args.out_dir.expanduser().resolve()
+    max_subjects = args.max_subjects
 
     objects = _find_object_directories(input_path)
     if not objects:
@@ -377,11 +332,10 @@ def run_batch_dataset_creation(
         print(f"Limiting to first {len(objects)} of {total_objects} discovered object(s)")
 
     output_roots = [out_dir / obj.name for obj in objects]
-    if mhr_source != "none" and any_subject_needs_mhr(output_roots, mhr_force):
-        mhr_repo = resolve_sam3d_body_rerun_repo(mhr_repo_path)
-        prepare_mhr_runtime(mhr_python, mhr_repo)
+    if args.mhr_source != "none" and any_subject_needs_mhr(output_roots, args.mhr_force):
+        prepare_mhr_runtime(args.mhr_python, resolve_sam3d_body_rerun_repo(args.mhr_repo_path))
 
-    device_pool = parse_device_pool(device, devices, gpu_workers)
+    device_pool = parse_device_pool(args.device, args.devices, args.gpu_workers)
 
     print(f"Found {len(objects)} object(s) to process")
     if len(device_pool) > 1:
@@ -392,40 +346,20 @@ def run_batch_dataset_creation(
     elif device_pool:
         print(f"Using device: {device_pool[0]}")
 
-    object_options = {
-        "resume_validation": resume_validation,
-        "calibration": calibration,
-        "smplx_source": smplx_source,
-        "mamma_repo_path": mamma_repo_path,
-        "mamma_preset": mamma_preset,
-        "mamma_out_tag": mamma_out_tag,
-        "mamma_python": mamma_python,
-        "mamma_force": mamma_force,
-        "mhr_source": mhr_source,
-        "smplx_mhr_options": smplx_mhr_options,
-        "mamma_workers": mamma_workers,
-        "mamma_batch_size": mamma_batch_size,
-        "mamma_confidence_fit": mamma_confidence_fit,
-        "semantic_options": semantic_options,
-        "mhr_repo_path": mhr_repo_path,
-        "mhr_python": mhr_python,
-        "mhr_max_frames": mhr_max_frames,
-        "mhr_iterations": mhr_iterations,
-        "mhr_force": mhr_force,
-        "mhr_workers": mhr_workers,
-        "resize_long_edge": resize_long_edge,
-        "jpeg_quality": jpeg_quality,
-        "workers": workers,
-        "skip_images": skip_images,
-        "drop_cameras": drop_cameras,
-    }
+    from capture_processing.utils.sapiens_keypoints import options_from_args as keypoint_options
+    from capture_processing.utils.semantic_parsing import options_from_args as semantic_options
+    object_options = {key: value for key, value in vars(args).items() if key not in BATCH_ONLY_OPTIONS}
+    object_options.update(smplx_mhr_options=options_from_args(args), semantic_options=semantic_options(args),
+                          keypoint_options=keypoint_options(args))
+    object_options["semantic_options"].validate()
+    object_options["keypoint_options"].validate()
 
     if len(device_pool) > 1:
         output_paths = _run_objects_parallel(
             objects=objects,
             out_dir=out_dir,
             devices=device_pool,
-            verbose=verbose,
+            verbose=args.verbose,
             object_options=object_options,
         )
     else:
@@ -585,69 +519,4 @@ def _run_objects_parallel(
 
 def main(argv: list[str] | None = None) -> list[Path]:
     """CLI entrypoint. Processes all selected subjects in the input folder."""
-    args = parse_args(argv)
-    from capture_processing.utils.semantic_parsing import options_from_args as semantic_options_from_args
-    semantic_options = semantic_options_from_args(args)
-    semantic_options.validate()
-    if args.dataset_kind == "thuman":
-        return run_thuman_dataset_creation(
-            input_path=args.input_path,
-            out_dir=args.out_dir,
-            smplx_source=args.smplx_source,
-            mamma_repo_path=args.mamma_repo_path,
-            mamma_preset=args.mamma_preset,
-            mamma_out_tag=args.mamma_out_tag,
-            mamma_python=args.mamma_python,
-            mamma_force=args.mamma_force,
-            mhr_source=args.mhr_source,
-            smplx_mhr_options=options_from_args(args),
-            mamma_workers=args.mamma_workers,
-            mamma_batch_size=args.mamma_batch_size,
-            mamma_confidence_fit=args.mamma_confidence_fit,
-            semantic_options=semantic_options,
-            mhr_repo_path=args.mhr_repo_path,
-            mhr_python=args.mhr_python,
-            mhr_max_frames=args.mhr_max_frames,
-            mhr_iterations=args.mhr_iterations,
-            mhr_force=args.mhr_force,
-            mhr_workers=args.mhr_workers,
-            device=args.device,
-            devices=args.devices,
-            max_subjects=args.max_subjects,
-            gpu_workers=args.gpu_workers,
-        )
-
-    return run_batch_dataset_creation(
-        input_path=args.input_path,
-        out_dir=args.out_dir,
-        resume_validation=args.resume_validation,
-        calibration=args.calibration,
-        smplx_source=args.smplx_source,
-        mamma_repo_path=args.mamma_repo_path,
-        mamma_preset=args.mamma_preset,
-        mamma_out_tag=args.mamma_out_tag,
-        mamma_python=args.mamma_python,
-        mamma_force=args.mamma_force,
-        mhr_source=args.mhr_source,
-        smplx_mhr_options=options_from_args(args),
-        mamma_workers=args.mamma_workers,
-        mamma_batch_size=args.mamma_batch_size,
-        mamma_confidence_fit=args.mamma_confidence_fit,
-        semantic_options=semantic_options,
-        mhr_repo_path=args.mhr_repo_path,
-        mhr_python=args.mhr_python,
-        mhr_max_frames=args.mhr_max_frames,
-        mhr_iterations=args.mhr_iterations,
-        mhr_force=args.mhr_force,
-        mhr_workers=args.mhr_workers,
-        device=args.device,
-        devices=args.devices,
-        resize_long_edge=args.resize_long_edge,
-        gpu_workers=args.gpu_workers,
-        jpeg_quality=args.jpeg_quality,
-        workers=args.workers,
-        skip_images=args.skip_images,
-        drop_cameras=args.drop_cameras,
-        max_subjects=args.max_subjects,
-        verbose=args.verbose,
-    )
+    return run_batch_dataset_creation(parse_args(argv))

@@ -12,6 +12,8 @@ import sys
 
 import numpy as np
 
+from capture_processing.utils.fit_metrics import SMPLX_KINDS
+
 PROJECT = Path(__file__).resolve().parents[2]
 VERSION = 1
 
@@ -271,7 +273,7 @@ def evaluate_shared_silhouettes(subject, fits, options=None):
             if kind == 'mhr':
                 interpreter = options.sam3d_python or (str(sam_python) if sam_python.is_file() else sys.executable)
             else:
-                interpreter = (options.smplx_python if kind in ('smplx', 'smplx_confidence') else options.official_python) or (str(official_python) if official_python.is_file() else sys.executable)
+                interpreter = (options.smplx_python if kind in SMPLX_KINDS else options.official_python) or (str(official_python) if official_python.is_file() else sys.executable)
             request = subject / f'.silhouette_request.{kind}.json'
             request.write_text(json.dumps({'signature': signature, 'views': views, 'calibration': calibration,
                                            'kind': kind, 'file': fit['file'], 'official_repo': str(official),
@@ -282,9 +284,7 @@ def evaluate_shared_silhouettes(subject, fits, options=None):
             log = subject / f'silhouette_metrics.{kind}.log'
             try:
                 with log.open('w') as output:
-                    subprocess.run([*shlex.split(interpreter), '-m',
-                                    ('capture_processing.tools.evaluate_confidence_silhouette' if kind == 'smplx_confidence'
-                                     else 'capture_processing.tools.evaluate_silhouette_fit'),
+                    subprocess.run([*shlex.split(interpreter), '-m', 'capture_processing.tools.evaluate_silhouette_fit',
                                     '--subject-root', str(subject.resolve()), '--request', str(request.resolve())],
                                    cwd=PROJECT, env=env, stdout=output, stderr=subprocess.STDOUT, check=True)
                 cached = json.loads(cache.read_text())

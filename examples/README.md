@@ -22,7 +22,7 @@ launching GPU work. If your setup uses a custom MAMMA checkout, append
   /data/raw-captures example-subject /data/processed -- --workers 4
 
 ./run.sh capture-validate --subject-root /data/processed/example-subject --deep \
-  --require media smplx smplx_confidence mhr mhrfromsmplx metrics semantics visualizations
+  --require media smplx smplx_confidence smplx_semantic keypoints mhr mhrfromsmplx metrics semantics visualizations
 ```
 
 The single-subject wrapper selects exactly `example-subject`. Arguments after
@@ -56,7 +56,7 @@ native DNA data and runs only the baseline stages:
 ```bash
 export DNA_RENDERING_SAMPLE_CODE=/data/dna/sample-code
 ./run.sh capture-reprocess dna /data/dna/Part1 /data/reprocessed-dna \
-  --subject example-sequence --cameras 00 08 16 24 --frames 0 1 2 3 -- \
+  --subjects example-sequence --cameras 00 08 16 24 --frames 0 1 2 3 -- \
   --workers 4 --mhr-source none --skip-smplx-to-mhr \
   --no-semantic-parsing --no-mamma-confidence-fit
 
@@ -67,6 +67,23 @@ Keep the imported output separate from the source. The processed subject
 manifest records the original frame and camera IDs. If calibration, masks,
 or the required number of fitted views are missing, correct the selection
 before running a larger import.
+
+## Refit a whole dataset
+
+Leave out `--subjects`, `--cameras` and `--frames` to refit every sequence with
+all calibrated cameras and observed frames; `--dry-run` lists the selection. The
+run uses the full default stages, including the confidence fit and the semantic
+refinement. `--staging-dir` sets where the temporary lossless copy goes:
+
+```bash
+./run.sh capture-reprocess thuman /data/thuman4 /data/refit-thuman --dry-run
+./run.sh capture-reprocess thuman /data/thuman4 /data/refit-thuman \
+  --staging-dir /data/scratch -- --device 0 --workers 8
+```
+
+Sequences run one at a time and a failure does not stop the rest; the exit
+status is nonzero if any failed. Rerun the same command to resume. To use more
+GPUs, start one command per GPU with disjoint `--subjects` lists.
 
 ## Run with Device Jobs
 

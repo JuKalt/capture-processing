@@ -5,6 +5,8 @@ import subprocess
 import zipfile
 from pathlib import Path
 
+from ..utils.stage_cache import atomic_json, file_digest, file_stamp, read_json
+
 
 def media_signature(jobs, context=None):
     payload = []
@@ -25,24 +27,11 @@ def media_receipt_path(output, job):
 
 
 def read_media_receipt(output, job):
-    try:
-        value = json.loads(media_receipt_path(output, job).read_text())
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _file_digest(path):
-    h = hashlib.sha256()
-    with path.open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            h.update(chunk)
-    return h.hexdigest()
+    return read_json(media_receipt_path(output, job))
 
 
 def record_media_pair(output, job, signature):
     """Checkpoint one successful pair without rewriting a subject-wide manifest."""
-    from ..utils.stage_cache import file_stamp
     receipt = read_media_receipt(output, job)
     outputs = {str(path.relative_to(output)): file_stamp(path) for path in (job[1], job[3])}
     previous = receipt.get('outputs', {})
@@ -55,14 +44,8 @@ def record_media_pair(output, job, signature):
     path.parent.mkdir(parents=True, exist_ok=True)
     value = {'signature': signature, 'outputs': {
         str(file.relative_to(output)): {'stamp': outputs[str(file.relative_to(output))],
-                                       'sha256': _file_digest(file)} for file in (job[1], job[3])}}
-    import uuid
-    temporary = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
-    try:
-        temporary.write_text(json.dumps(value))
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+                                       'sha256': file_digest(file)} for file in (job[1], job[3])}}
+    atomic_json(path, value, indent=None, allow_nan=True)
 
 
 def fitted_media_signature(output):
@@ -71,21 +54,17 @@ def fitted_media_signature(output):
     Hashes are cached against output stamps in per-pair receipts, so healthy
     full validations do not reread all JPEG bytes just to identify fit inputs.
     """
-    from ..utils.stage_cache import file_stamp
     inputs = []
     for folder in ('images', 'masks'):
         for path in sorted((output / folder).rglob('*.jpg')):
             relative = path.relative_to(output / folder)
             name = relative.name.replace('mask_', 'color_', 1) if folder == 'masks' else relative.name
             receipt_path = output / '.media_state' / relative.with_name(name).with_suffix('.json')
-            try:
-                receipt = json.loads(receipt_path.read_text())
-                saved = receipt.get('outputs', {}).get(str(path.relative_to(output)), {})
-            except (OSError, ValueError, AttributeError):
-                saved = {}
+            outputs = read_json(receipt_path).get('outputs', {})
+            saved = outputs.get(str(path.relative_to(output)), {}) if isinstance(outputs, dict) else {}
             saved = saved if isinstance(saved, dict) else {}
             content = (saved.get('sha256') if saved.get('stamp') == file_stamp(path) else None)
-            inputs.append([str(path.relative_to(output)), content or _file_digest(path)])
+            inputs.append([str(path.relative_to(output)), content or file_digest(path)])
     try:
         cameras = json.loads((output / 'calibration.json').read_text())
     except (OSError, ValueError):
@@ -155,7 +134,7 @@ def quick_settings(args):
     calibration = args.input_path.expanduser().resolve() / args.calibration
     return {
         "calibration": args.calibration,
-        "calibration_sha256": hashlib.sha256(calibration.read_bytes()).hexdigest(),
+        "calibration_sha256": file_digest(calibration),
         "resize_long_edge": args.resize_long_edge,
         "jpeg_quality": args.jpeg_quality,
         "mask_source": "existing",  # Stored for log compatibility; the only mask source.
@@ -245,22 +224,31 @@ def quick_subject_complete(args, output):
     # The subject wrapper can return before run_dataset_creation writes provenance.
     # Missing/failed legacy manifests must therefore take the normal resume path.
     from ..utils.subject_manifest import SCHEMA_VERSION
-    try:
-        manifest = json.loads((output / 'subject_manifest.json').read_text())
-        if manifest.get('schema_version') != SCHEMA_VERSION or manifest.get('complete') is not True:
-            return False
-    except (OSError, ValueError, AttributeError):
+    manifest = read_json(output / 'subject_manifest.json')
+    if manifest.get('schema_version') != SCHEMA_VERSION or manifest.get('complete') is not True:
         return False
     from ..utils.mamma_additional_fit import requested as confidence_requested, confidence_fit_complete
-    if confidence_requested(args):
-        from ..utils.mamma import default_mamma_repo
-        repo = Path(getattr(args, 'mamma_repo_path', None) or default_mamma_repo())
-        if not confidence_fit_complete(output, repo, getattr(args, 'mamma_out_tag', 'vci')):
+    from ..utils.mamma_semantic_fit import requested as refinement_requested, semantic_fit_complete
+    repo = None
+    if confidence_requested(args) or refinement_requested(args):
+        from ..utils.mamma import resolve_mamma_repo
+        try:
+            repo = resolve_mamma_repo(getattr(args, 'mamma_repo_path', None))
+        except SystemExit:  # Uninitialized checkout: take the normal path, which reports it.
             return False
+    if confidence_requested(args) and not confidence_fit_complete(output, repo, getattr(args, 'mamma_out_tag', 'vci')):
+        return False
     from ..utils.semantic_parsing import options_from_args as semantic_options, semantic_complete
     semantic = semantic_options(args)
     if (semantic.enabled and "semantic_parsing" not in log["steps_completed"]) or not semantic_complete(output, semantic):
         return False
+    if refinement_requested(args):
+        from ..utils.sapiens_keypoints import keypoints_complete, options_from_args as keypoint_options
+        keypoints = keypoint_options(args)
+        if keypoints.enabled and not keypoints_complete(output, keypoints):
+            return False
+        if not semantic_fit_complete(output, repo, getattr(args, 'mamma_out_tag', 'vci'), keypoints=keypoints.enabled):
+            return False
     conversion = getattr(args, "smplx_mhr_options", None)
     if (getattr(args, "mhr_force", False) or (conversion and conversion.force)
             or getattr(args, "mhr_max_frames", None) is not None
@@ -274,7 +262,8 @@ def quick_subject_complete(args, output):
         from ..utils.stage_cache import rendering_signature
         from ..utils.silhouette_metrics import resolve_paths, options_from_pipeline
         official, sam3d, model = resolve_paths(options_from_pipeline(args))
-        requested = ["smplx"] + (["smplx_confidence"] if confidence_requested(args) else [])
+        requested = (["smplx"] + (["smplx_confidence"] if confidence_requested(args) else [])
+                     + (["smplx_semantic"] if refinement_requested(args) else []))
         if conversion and conversion.enabled:
             from ..utils.subject_validation import converted_mhr_complete
             from ..utils.smplx_mhr import conversion_signature

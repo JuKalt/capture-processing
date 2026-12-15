@@ -1,4 +1,10 @@
-"""DanceNet3D extraction, canonicalization, and SMPL-X generation."""
+"""DanceNet3D extraction into the processed layout that ``capture-reprocess dancenet3d`` reads.
+
+DanceNet3D ships videos, a mask archive and COLMAP calibration. This module runs
+the official extractor, links the frames into ``images/`` and ``masks/`` with
+dense frame IDs, and converts the calibration. Fitting happens afterwards with
+``capture-reprocess``, like for every other dataset.
+"""
 
 from __future__ import annotations
 
@@ -12,11 +18,6 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
-
-from capture_processing.core.smplx_pipeline import ensure_subject_smplx
-from capture_processing.utils.fit_metrics import write_fit_metrics
-from capture_processing.utils.silhouette_metrics import options_from_pipeline
-from capture_processing.utils.smplx_mhr import convert_subject_smplx_to_mhr, options_from_args
 
 
 def _data_lines(path: Path) -> list[str]:
@@ -76,14 +77,9 @@ def _quaternion_matrix(qw: float, qx: float, qy: float, qz: float) -> list[list[
 def read_colmap_images(
     path: Path, source_camera_ids: list[str]
 ) -> dict[str, dict[str, Any]]:
-    if not path.is_file():
-        raise SystemExit(f"COLMAP file not found: {path}")
     known = set(source_camera_ids)
     images: dict[str, dict[str, Any]] = {}
-    for raw_line in path.read_text().splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
+    for line in _data_lines(path):
         values = line.split()
         if len(values) < 10:
             # The second line of a COLMAP image record contains optional
@@ -147,6 +143,21 @@ def _clear_managed_links(root: Path) -> None:
             pass
 
 
+def _cameras(sequence_data: dict[str, Any], selected: list[str] | None, label: str) -> list[str]:
+    cameras = [camera for camera in sequence_data["cameras"] if not selected or camera in selected]
+    if not cameras:
+        raise SystemExit(f"No selected cameras are available for {label}")
+    return cameras
+
+
+def _media(extracted: Path, sequence_data: dict[str, Any], frame_id: str, camera: str) -> tuple[Path, Path]:
+    """Extracted image and mask of one view."""
+    extension = sequence_data.get("image_extension", ".png")
+    content_type = sequence_data.get("content_type", "images_no_lut")
+    return (extracted / frame_id / content_type / f"{camera}{extension}",
+            extracted / frame_id / "masks" / f"{camera}.png")
+
+
 def prepare_dancenet3d_subject(
     *,
     dataset_root: Path,
@@ -167,13 +178,7 @@ def prepare_dancenet3d_subject(
             "Run without --skip-extraction first."
         )
 
-    cameras = list(sequence_data["cameras"])
-    if selected_cameras:
-        selected = set(selected_cameras)
-        cameras = [camera for camera in cameras if camera in selected]
-    if not cameras:
-        raise SystemExit(f"No selected cameras are available for {session}/{sequence}")
-
+    cameras = _cameras(sequence_data, selected_cameras, f"{session}/{sequence}")
     colmap = source_sequence / "colmap"
     camera_models = read_colmap_cameras(colmap / "cameras.txt")
     poses = read_colmap_images(colmap / "images.txt", cameras)
@@ -198,27 +203,13 @@ def prepare_dancenet3d_subject(
         if max_frames <= 0:
             raise SystemExit("--max-frames must be positive")
         source_frame_ids = source_frame_ids[:max_frames]
-    extension = sequence_data.get("image_extension", ".png")
-    content_type = sequence_data.get("content_type", "images_no_lut")
-    missing_media = [
-        f"{frame_id}/{camera}"
-        for frame_id in source_frame_ids
-        for camera in cameras
-        if not (extracted / frame_id / content_type / f"{camera}{extension}").is_file()
-        or not (extracted / frame_id / "masks" / f"{camera}.png").is_file()
-    ]
-    # MAMMA emits one SMPL-X row per usable input frame. Give those rows the
-    # same dense, zero-based IDs in the canonical image layout and retain the
-    # native DanceNet frame names in a sidecar.
-    usable_source_frames = [
-        frame_id
-        for frame_id in source_frame_ids
-        if all(
-            (extracted / frame_id / content_type / f"{camera}{extension}").is_file()
-            and (extracted / frame_id / "masks" / f"{camera}.png").is_file()
-            for camera in cameras
-        )
-    ]
+    complete = {(frame_id, camera): all(path.is_file() for path in _media(extracted, sequence_data, frame_id, camera))
+                for frame_id in source_frame_ids for camera in cameras}
+    missing_media = [f"{frame_id}/{camera}" for (frame_id, camera), ok in complete.items() if not ok]
+    # Frames with every view get dense, zero-based IDs; the native DanceNet
+    # frame names stay in frame_id_mapping.json.
+    usable_source_frames = [frame_id for frame_id in source_frame_ids
+                            if all(complete[frame_id, camera] for camera in cameras)]
     if not usable_source_frames:
         raise SystemExit(f"No complete multiview frames found for {session}/{sequence}")
     frame_mapping = {
@@ -229,11 +220,10 @@ def prepare_dancenet3d_subject(
 
     for canonical_camera, source_camera in mapping.items():
         for canonical_frame, source_frame in frame_mapping.items():
-            image = extracted / source_frame / content_type / f"{source_camera}{extension}"
-            mask = extracted / source_frame / "masks" / f"{source_camera}.png"
+            image, mask = _media(extracted, sequence_data, source_frame, source_camera)
             _link_file(
                 image,
-                subject_root / "images" / canonical_camera / f"{canonical_frame}{extension}",
+                subject_root / "images" / canonical_camera / f"{canonical_frame}{image.suffix}",
             )
             _link_file(
                 mask,
@@ -251,24 +241,6 @@ def prepare_dancenet3d_subject(
             "No paired extracted images and masks were found for cameras: "
             + ", ".join(empty_cameras)
         )
-
-    # MAMMA ma_2d accepts existing masks at
-    # <mask-root>/<sequence>/<camera>/masks/mask_<index>_01.png. DanceNet3D
-    # already provides reviewed single-person masks, so expose them directly
-    # and let the runtime preset skip the expensive SAM ma_masks step.
-    mamma_masks = subject_root / "mamma_input_masks"
-    _clear_managed_links(mamma_masks)
-    for canonical_camera in mapping:
-        camera_masks = sorted((subject_root / "masks" / canonical_camera).glob("*.png"))
-        for frame_index, mask in enumerate(camera_masks):
-            _link_file(
-                mask,
-                mamma_masks
-                / "images"
-                / canonical_camera
-                / "masks"
-                / f"mask_{frame_index:04d}_01.png",
-            )
 
     calibration: dict[str, dict[str, Any]] = {}
     for canonical_camera, source_camera in mapping.items():
@@ -309,30 +281,14 @@ def incomplete_extraction_cameras(
     selected_cameras: list[str] | None,
 ) -> tuple[list[str], bool]:
     """Return cameras needing video decoding and whether all masks exist."""
-    cameras = list(sequence_data["cameras"])
-    if selected_cameras:
-        selected = set(selected_cameras)
-        cameras = [camera for camera in cameras if camera in selected]
-    if not cameras:
-        raise SystemExit(f"No selected cameras are available for {sequence}")
-
+    cameras = _cameras(sequence_data, selected_cameras, sequence)
     extracted = extracted_session_root / sequence / "images_and_masks"
     frame_ids = list(sequence_data["frame_ids"])
-    extension = sequence_data.get("image_extension", ".png")
-    content_type = sequence_data.get("content_type", "images_no_lut")
-    incomplete_cameras = []
-    for camera in cameras:
-        if any(
-            not (extracted / frame_id / content_type / f"{camera}{extension}").is_file()
-            for frame_id in frame_ids
-        ):
-            incomplete_cameras.append(camera)
-
+    incomplete_cameras = [camera for camera in cameras if any(
+        not _media(extracted, sequence_data, frame_id, camera)[0].is_file() for frame_id in frame_ids)]
     masks_complete = not sequence_data.get("has_masks", False) or all(
-        (extracted / frame_id / "masks" / f"{camera}.png").is_file()
-        for frame_id in frame_ids
-        for camera in cameras
-    )
+        _media(extracted, sequence_data, frame_id, camera)[1].is_file()
+        for frame_id in frame_ids for camera in cameras)
     return incomplete_cameras, masks_complete
 
 
@@ -429,11 +385,8 @@ def extract_dancenet3d_session(
         raise subprocess.CalledProcessError(return_code, cmd)
 
 
-def process_dancenet3d(
-    args,
-    *,
-    smplx_runner=ensure_subject_smplx,
-) -> list[Path]:
+def process_dancenet3d(args) -> list[Path]:
+    """Extract (when needed) and lay out the selected sequences; returns the subject folders."""
     dataset_root = args.dataset_root.expanduser().resolve()
     output_root = args.output_root.expanduser().resolve()
     manifest_path = dataset_root / args.session / "manifest.json"
@@ -473,19 +426,9 @@ def process_dancenet3d(
                     f"{args.session}/{sequence}."
                 )
             else:
-                repair_cameras = incomplete_cameras
-                if not repair_cameras:
-                    available_cameras = list(sequence_data["cameras"])
-                    if args.cameras:
-                        selected = set(args.cameras)
-                        available_cameras = [
-                            camera
-                            for camera in available_cameras
-                            if camera in selected
-                        ]
-                    # The official extractor always decodes at least one video
-                    # before unpacking the shared mask archive.
-                    repair_cameras = available_cameras[:1]
+                # The official extractor always decodes at least one video
+                # before unpacking the shared mask archive.
+                repair_cameras = incomplete_cameras or _cameras(sequence_data, args.cameras, sequence)[:1]
                 reason = (
                     f"{len(incomplete_cameras)} incomplete camera(s)"
                     if incomplete_cameras
@@ -515,21 +458,4 @@ def process_dancenet3d(
             selected_cameras=args.cameras,
         )
         subjects.append(subject)
-        if args.skip_smplx:
-            continue
-        print(f"Generating SMPL-X for {subject.name} with MAMMA...")
-        smplx_runner(
-            subject,
-            smplx_source="mamma",
-            mamma_repo_path=args.mamma_repo_path,
-            mamma_preset=args.mamma_preset,
-            mamma_out_tag=args.mamma_out_tag,
-            mamma_python=args.mamma_python,
-            mamma_force=args.mamma_force,
-            mamma_workers=args.mamma_workers,
-            mamma_batch_size=getattr(args, "mamma_batch_size", 8),
-            device=args.device,
-        )
-        convert_subject_smplx_to_mhr(subject, options_from_args(args))
-        write_fit_metrics(subject, options_from_pipeline(args))
     return subjects

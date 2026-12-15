@@ -113,7 +113,7 @@ class SilhouetteMetricsTests(unittest.TestCase):
                 request = json.loads(request_path.read_text())
                 kinds.append(request['kind'])
                 if request['kind'] == 'smplx_confidence':
-                    self.assertIn('capture_processing.tools.evaluate_confidence_silhouette', command)
+                    self.assertIn('capture_processing.tools.evaluate_silhouette_fit', command)
                 result = evaluate(root, request, provider=lambda *args: (
                     lambda frame: (vertices, faces), lambda: None))
                 (root / f"silhouette_metrics.{request['kind']}.json").write_text(json.dumps(result))

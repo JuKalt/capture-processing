@@ -140,6 +140,16 @@ def thuman4_calibration(id_map, src_cams, dst_size):
     return cal
 
 
+def world_to_camera(camera: dict):
+    """4x4 world-to-camera matrix of a calibration.json entry (R, T)."""
+    import numpy as np
+
+    extrinsic = np.eye(4)
+    extrinsic[:3, :3] = np.reshape(camera["R"], (3, 3))
+    extrinsic[:3, 3] = np.reshape(camera["T"], 3)
+    return extrinsic
+
+
 def resize_to_long_edge(
     width: int, height: int, resize_long_edge: int
 ) -> tuple[int, int]:

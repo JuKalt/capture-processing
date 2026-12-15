@@ -36,7 +36,7 @@ Environment variables:
 
 Existing checkouts are preserved. The environment is named mamma because
 MAMMA's shipped presets launch their subprocesses in that environment.
-Model downloads are separate: scripts/setup/download_mamma_assets.sh.
+Model downloads are separate: scripts/setup/setup_mamma_assets.py --download.
 Optional SAM 3 is not installed; the converter's preset uses SAM 2.
 HELP
 }
@@ -210,9 +210,20 @@ conda run --no-capture-output -n mamma python -m pip install \
   pyarrow==19.0.1
 conda run --no-capture-output -n mamma python -c \
   'import numpy as np, pyarrow as pa, rerun as rr; rr.Points3D(np.zeros((1, 3), dtype=np.float32)); print("MAMMA visualization imports passed:", np.__version__, pa.__version__)'
+# GPU rasteriser for the semantic SMPL-X diagnosis; it builds against the installed Torch.
+conda run --no-capture-output -n mamma python -m pip install \
+  --no-build-isolation --no-deps "git+https://github.com/NVlabs/nvdiffrast.git@v0.4.0"
+# The backfill tools run in this environment and refresh subject manifests,
+# which read the product layout from Multiview Data (pure Python).
+DATA_REPO="${MULTIVIEW_DATA_CHECKOUT:-$REPO_ROOT/../multiview-data}"
+if [[ -f "$DATA_REPO/pyproject.toml" ]]; then
+  conda run --no-capture-output -n mamma python -m pip install --no-deps -e "$DATA_REPO"
+else
+  echo "Multiview Data checkout not found at $DATA_REPO; set MULTIVIEW_DATA_CHECKOUT for the backfill tools." >&2
+fi
 conda run --no-capture-output -n mamma python -m pip check
 conda run --no-capture-output -n mamma python -c \
-  'import os, torch, torchvision, sam2, detectron2, pytorch_sdf, smplx; from detectron2.modeling import build_model; from detectron2.utils.file_io import PathManager; assert torch.version.cuda == os.environ["MAMMA_CUDA_VERSION"], torch.version.cuda; print("MAMMA dependency imports passed; CUDA available:", torch.cuda.is_available())'
+  'import os, torch, torchvision, sam2, detectron2, pytorch_sdf, smplx, nvdiffrast.torch; from detectron2.modeling import build_model; from detectron2.utils.file_io import PathManager; assert torch.version.cuda == os.environ["MAMMA_CUDA_VERSION"], torch.version.cuda; print("MAMMA dependency imports passed; CUDA available:", torch.cuda.is_available())'
 conda run --no-capture-output -n mamma python -m inference --help
 # --help does not import the lazy segmentation pipeline used by process_seq.
 (
@@ -222,7 +233,7 @@ conda run --no-capture-output -n mamma python -m inference --help
 )
 
 printf '\nMAMMA environment installed. Download model assets next:\n'
-printf '  %q --mamma-repo %q\n' "$REPO_ROOT/scripts/setup/download_mamma_assets.sh" "$MAMMA_REPO"
+printf '  python3 %q --download --repo %q\n' "$REPO_ROOT/scripts/setup/setup_mamma_assets.py" "$MAMMA_REPO"
 printf '\nThen check asset paths from the checkout:\n'
 printf '  cd %q\n' "$MAMMA_REPO"
 printf '  conda run -n mamma python -m inference doctor\n'

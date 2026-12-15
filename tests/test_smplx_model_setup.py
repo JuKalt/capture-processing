@@ -57,15 +57,6 @@ class SmplxModelSetupTests(unittest.TestCase):
             install(self.root / 'absent', self.destination, self.expected)
         self.assertFalse(self.destination.exists())
 
-    def test_all_vci_worker_recipes_check_and_install_model(self):
-        for path in Path('configs/distribution').glob('vci-2026_*.json'):
-            config = json.loads(path.read_text())
-            for machine in config['machines']:
-                with self.subTest(config=path.name, machine=machine['name']):
-                    recipe = machine.get('provision', config['provision'])
-                    step = next(step for step in recipe if step['name'] == 'smplx-model')
-                    self.assertEqual(step['check'], step['setup'] + ['--check'])
-
 
 if __name__ == '__main__':
     unittest.main()

@@ -7,28 +7,34 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from scripts.setup.setup_semantic_model import setup
-from capture_processing.utils.semantic_parsing import MODEL_FILES, MODEL_ID, MODEL_REVISION
+from scripts.setup.setup_semantic_model import MODELS, setup
 
 
 class SemanticSetupTests(unittest.TestCase):
-    def test_model_check_detects_corrupt_weights(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            hashes = {}
-            for name in MODEL_FILES:
-                path = root / name
-                path.write_bytes(json.dumps({'architectures': ['Sapiens2ForSemanticSegmentation'],
-                    'id2label': {str(i): str(i) for i in range(29)}}).encode() if name == 'config.json' else b'verified fixture')
-                hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
-            (root / 'vci_model.json').write_text(json.dumps({
-                'model_id': MODEL_ID, 'revision': MODEL_REVISION, 'label_schema': 'sapiens2_dome29', 'sha256': hashes}))
-            from unittest.mock import patch
-            with patch('scripts.setup.setup_semantic_model.MODEL_HASHES', hashes):
-                setup(root, check=True)
-                (root / 'model.safetensors').write_bytes(b'corrupted')
-                with self.assertRaisesRegex(ValueError, 'checksum'):
-                    setup(root, check=True)
+    def test_model_checks_use_their_own_pins_and_detect_corrupt_weights(self):
+        from unittest.mock import patch
+        from capture_processing.utils import sapiens_keypoints, semantic_parsing
+        for kind, module, other in (('segmentation', semantic_parsing, 'pose'), ('pose', sapiens_keypoints, 'segmentation')):
+            spec = MODELS[kind]
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                hashes = {}
+                for name in module.MODEL_FILES:
+                    path = root / name
+                    path.write_bytes(json.dumps({'architectures': [spec['architecture']],
+                        'id2label': {str(i): str(i) for i in range(spec['labels'])}}).encode()
+                        if name == 'config.json' else b'verified fixture')
+                    hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+                (root / 'vci_model.json').write_text(json.dumps({
+                    'model_id': module.MODEL_ID, 'revision': module.MODEL_REVISION, **spec['receipt'], 'sha256': hashes}))
+                with patch.object(module, 'MODEL_HASHES', hashes):
+                    setup(root, check=True, kind=kind)
+                    module.verify_model_assets(root)
+                    with self.assertRaisesRegex(ValueError, 'receipt'):
+                        setup(root, check=True, kind=other)
+                    (root / 'model.safetensors').write_bytes(b'corrupted')
+                    with self.assertRaisesRegex(ValueError, 'checksum'):
+                        setup(root, check=True, kind=kind)
 
     def test_check_mode_never_installs_and_checks_model_assets(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -47,19 +53,3 @@ class SemanticSetupTests(unittest.TestCase):
             self.assertFalse(any('create' in c or 'install' in c for c in calls))
             self.assertIn('--check', calls[-1])
             self.assertIn(str(root / 'model with spaces'), calls[-1])
-
-    def test_thuman_copy_reuses_unchanged_media(self):
-        from capture_processing.core.thuman_pipeline import _copy_if_changed
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            source, target = root / 'input', root / 'output'
-            source.write_bytes(b'capture')
-            _copy_if_changed(source, target)
-            before = target.stat().st_mtime_ns
-            from unittest.mock import patch
-            with patch('capture_processing.core.thuman_pipeline.shutil.copy2', side_effect=AssertionError('unchanged media copied')):
-                _copy_if_changed(source, target)
-            self.assertEqual(target.stat().st_mtime_ns, before)
-            source.write_bytes(b'updated capture')
-            _copy_if_changed(source, target)
-            self.assertEqual(target.read_bytes(), source.read_bytes())
