@@ -6,7 +6,7 @@ Turn a raw VCI capture into calibrated multiview media, body fits, metrics and
 semantic annotations. The external reprocessing entry point accepts calibrated
 observations from Multiview Data and runs the same pipeline.
 
-![RGB capture, rough and detailed color-coded segmentation, segmentation confidence, and standard SMPL-X and MHR body fits.](docs/media/vci-capture-processing.gif)
+![RGB capture, rough and detailed color-coded segmentation, segmentation confidence, and body fits: SMPL-X from MAMMA, SMPL-X after our refinement, and MHR.](docs/media/vci-capture-processing.gif)
 
 *One synchronized capture: 34 color cameras, 252 frames at 25 fps (10.1 seconds). The GIF shows a 4.2-second excerpt from one camera.*
 
