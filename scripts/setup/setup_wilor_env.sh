@@ -27,6 +27,8 @@ while (($#)); do
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+# Versions of the environment that processed the dataset; see write_constraints.py.
+constraints=(-c "$repo_root/scripts/setup/constraints/wilor.txt")
 command -v conda >/dev/null || { echo 'Conda is required for the isolated WiLoR environment.' >&2; exit 1; }
 # Pinned commit, weights and hashes live in one place.
 read -r repository commit checkpoint checkpoint_sha < <(PYTHONPATH="$repo_root" python3 -c '
@@ -42,11 +44,11 @@ if ((!check_only)); then
   if ! conda run -n "$env_name" python -c "$imports" >/dev/null 2>&1; then
     conda run --no-capture-output -n "$env_name" python -m pip install torch==2.7.1 torchvision==0.22.1 \
       --index-url "${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu128}"
-    conda run --no-capture-output -n "$env_name" python -m pip install 'numpy<1.24' opencv-python-headless==4.10.0.84 \
+    conda run --no-capture-output -n "$env_name" python -m pip install "${constraints[@]}" 'numpy<1.24' opencv-python-headless==4.10.0.84 \
       pytorch-lightning==2.4.0 smplx==0.1.28 timm==1.0.11 yacs==0.1.8 einops==0.8.2 scikit-image==0.24.0 \
       pyrender==0.1.45 trimesh==5.2.5 rich==15.0.0 safetensors setuptools wheel
     # MANO's pickle stores chumpy arrays; chumpy's setup imports pip, so no build isolation.
-    conda run --no-capture-output -n "$env_name" python -m pip install --no-build-isolation \
+    conda run --no-capture-output -n "$env_name" python -m pip install "${constraints[@]}" --no-build-isolation \
       'chumpy @ git+https://github.com/mattloper/chumpy@9b045ff5d6588a24a0bab52c83f032e2ba433e17'
   fi
   if [[ ! -d "$wilor_repo/.git" ]]; then

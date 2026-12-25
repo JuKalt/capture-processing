@@ -7,6 +7,7 @@ cd "$REPO_ROOT"
 ENV_NAME="${ENV_NAME:-vci-dataset}"
 PYTHON_VERSION="${PYTHON_VERSION:-3.10}"
 INSTALL_TORCH="${INSTALL_TORCH:-1}"
+TORCH_VERSION="${TORCH_VERSION:-2.14.0}"
 TORCH_INDEX_URL="${TORCH_INDEX_URL:-}"
 
 usage() {
@@ -20,6 +21,7 @@ Environment variables:
   ENV_NAME                Conda env name. Default: vci-dataset
   PYTHON_VERSION          Python version. Default: 3.10
   INSTALL_TORCH           Install torch, scipy and smplx. Default: 1
+  TORCH_VERSION           PyTorch version. Default: 2.14.0
   TORCH_INDEX_URL         Optional pip index URL for torch wheels, e.g.
                           https://download.pytorch.org/whl/cu121
   MULTIVIEW_DATA_CHECKOUT Multiview Data checkout to install in editable mode.
@@ -48,11 +50,18 @@ else
   conda create -y -n "$ENV_NAME" "python=$PYTHON_VERSION" pip
 fi
 run() { conda run --no-capture-output -n "$ENV_NAME" "$@"; }
-run python -m pip install --upgrade pip
+# Versions of the environment that processed the dataset; see write_constraints.py.
+CONSTRAINTS=(-c "$REPO_ROOT/scripts/setup/constraints/converter.txt")
+run python -m pip install "${CONSTRAINTS[@]}" pip
 
 if [[ "$INSTALL_TORCH" == "1" ]]; then
-  run python -m pip install ${TORCH_INDEX_URL:+--index-url "$TORCH_INDEX_URL"} torch
-  run python -m pip install scipy smplx
+  # The PyTorch index carries few versions of torch's dependencies; constrain them only on PyPI.
+  if [[ -n "$TORCH_INDEX_URL" ]]; then
+    run python -m pip install --index-url "$TORCH_INDEX_URL" "torch==$TORCH_VERSION"
+  else
+    run python -m pip install "${CONSTRAINTS[@]}" "torch==$TORCH_VERSION"
+  fi
+  run python -m pip install "${CONSTRAINTS[@]}" scipy smplx
   run python -c 'import torch, scipy, smplx; print("Body-parameter dependency imports passed")'
 fi
 
@@ -64,8 +73,12 @@ if [[ -f "$DATA_REPO/pyproject.toml" ]]; then
 elif [[ -n "${MULTIVIEW_DATA_CHECKOUT:-}" ]]; then
   echo "Invalid MULTIVIEW_DATA_CHECKOUT: $DATA_REPO" >&2
   exit 1
+else
+  echo "Multiview Data is not on PyPI and no checkout was found at $DATA_REPO." >&2
+  echo "Install through publication/vci-suite/install.sh, or set MULTIVIEW_DATA_CHECKOUT." >&2
+  exit 1
 fi
-run python -m pip install "${packages[@]}"
+run python -m pip install "${CONSTRAINTS[@]}" "${packages[@]}"
 # Imports most of the converter; many imports are lazy, so also compile the package.
 run python process_dataset.py --help >/dev/null
 run python -m compileall -q capture_processing process_dataset.py

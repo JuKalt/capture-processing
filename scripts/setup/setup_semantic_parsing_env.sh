@@ -22,6 +22,8 @@ while (($#)); do
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+# Versions of the environment that processed the dataset; see write_constraints.py.
+constraints=(-c "$repo_root/scripts/setup/constraints/sapiens2.txt")
 command -v conda >/dev/null || { echo 'Conda is required for the isolated sapiens2 environment.' >&2; exit 1; }
 if ((!check_only)); then
   if ! conda run -n "$semantic_env" python -c 'import sys; assert sys.version_info >= (3, 12)' >/dev/null 2>&1; then
@@ -29,7 +31,7 @@ if ((!check_only)); then
   fi
   if ! conda run -n "$semantic_env" python -c 'import torch, transformers, cv2, safetensors; from transformers import Sapiens2ForSemanticSegmentation; assert transformers.__version__ == "5.20.2"; assert torch.__version__.split("+")[0] == "2.7.1"' >/dev/null 2>&1; then
     conda run --no-capture-output -n "$semantic_env" python -m pip install torch==2.7.1 torchvision==0.22.1 --index-url "${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu128}"
-    conda run --no-capture-output -n "$semantic_env" python -m pip install transformers==5.20.2 opencv-python-headless==4.11.0.86 pillow safetensors huggingface_hub
+    conda run --no-capture-output -n "$semantic_env" python -m pip install "${constraints[@]}" transformers==5.20.2 opencv-python-headless==4.11.0.86 pillow safetensors huggingface_hub
   fi
 fi
 conda run --no-capture-output -n "$semantic_env" python -c 'import torch, transformers, cv2, PIL, numpy, safetensors; assert torch.__version__.split("+")[0] == "2.7.1"; assert transformers.__version__ == "5.20.2"; from transformers import AutoImageProcessor, Sapiens2ForSemanticSegmentation, Sapiens2ForPoseEstimation; print("Sapiens2 runtime imports passed")'

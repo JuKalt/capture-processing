@@ -135,6 +135,8 @@ pyarrow==19.0.1
 setuptools<81
 iopath==0.1.10
 CONSTRAINTS
+# Versions of the environment that processed the dataset; see write_constraints.py.
+grep -v '^#' "$REPO_ROOT/scripts/setup/constraints/mamma.txt" >> "$SETUP_TMP/constraints.txt"
 conda run --no-capture-output -n mamma python -m pip install \
   -c "$SETUP_TMP/constraints.txt" -r "$SETUP_TMP/requirements.txt"
 # Detectron2's old iopath upper bound conflicts with SAM 2 and MAMMA.

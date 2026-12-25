@@ -16,9 +16,21 @@ if command -v pixi >/dev/null 2>&1; then
 else
   PIXI_COMMAND=(conda run --no-capture-output -n vci-pixi pixi)
 fi
+# The conversion also needs smplx, scikit-learn, tqdm, Pillow, OpenCV and Rerun.
+# Install them from the manifest and lock of the machines that processed the
+# dataset rather than re-solving, which would pick whatever versions are current.
+# pixi.lock is part of the MHR stage signature.
+if [[ "$(git -C "$MHR_REPO" rev-parse HEAD 2>/dev/null)" != "$MHR_COMMIT" ]]; then
+  echo "Warning: $MHR_REPO is not at the pinned MHR commit $MHR_COMMIT; the lock may not fit it." >&2
+fi
+for file in pyproject.toml pixi.lock; do
+  if ! cmp -s "$REPO_ROOT/scripts/setup/mhr/$file" "$MHR_REPO/$file"; then
+    echo "Installing the pinned MHR $file"
+    cp "$REPO_ROOT/scripts/setup/mhr/$file" "$MHR_REPO/$file"
+  fi
+done
 cd "$MHR_REPO"
-"${PIXI_COMMAND[@]}" add --pypi smplx scikit-learn tqdm pillow opencv-python-headless rerun-sdk
-"${PIXI_COMMAND[@]}" install
+"${PIXI_COMMAND[@]}" install --frozen
 if [[ ! -f assets/lod1.fbx ]]; then
   "${PIXI_COMMAND[@]}" run python -m mhr.download_assets --release v1.0.1 --dest .
 fi

@@ -38,6 +38,14 @@ command -v conda >/dev/null 2>&1 || {
   exit 1
 }
 
+# VCI Suite (publication/vci-suite/install.sh) installs Multiview Data first and
+# exports its checkout; a standalone install relies on a sibling checkout.
+if [[ -z "${MULTIVIEW_DATA_CHECKOUT:-}" ]]; then
+  echo "Warning: not started from the VCI Suite installer. Install through" >&2
+  echo "  publication/vci-suite/install.sh, which sets up Multiview Data first;" >&2
+  echo "  continuing with ${root%/*}/multiview-data if present." >&2
+fi
+
 # Also works when distributed as a source archive with no declared submodules.
 if [[ -e .git || -f .gitmodules ]]; then
   git submodule update --init --recursive

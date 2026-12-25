@@ -39,7 +39,8 @@ fi
 echo "Installing the sam3d-body-rerun Pixi dev environment"
 (
   cd "$METHOD_REPO"
-  "${PIXI_COMMAND[@]}" install -e dev
+  # --frozen: install exactly the pinned commit's pixi.lock, never re-solve it.
+  "${PIXI_COMMAND[@]}" install --frozen -e dev
 )
 
 cat <<EOF
