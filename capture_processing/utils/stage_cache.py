@@ -217,6 +217,31 @@ def metrics_signature(subject, options):
                              code_stamp('capture_processing/utils/silhouette_metrics.py')])
 
 
+def refresh_fit_stamps(report_path, subject, options):
+    """Record the current fit stamps in a metrics report that is still valid.
+
+    A stage may rewrite fits with unchanged content (MAMMA re-exporting the same
+    parameters), which changes only their stamps. The report's input signature
+    identifies the fits by content, so it stays valid; metric validation compares
+    stamps, however, and would otherwise reject it. Lives outside fit_metrics.py,
+    whose code is part of the metrics and semantic-fit signatures."""
+    report_path = Path(report_path)
+    try:
+        report = json.loads(report_path.read_text())
+    except (OSError, ValueError):
+        return False
+    current = fit_artifacts(subject)
+    if (not isinstance(report, dict) or report.get('complete') is not True or report.get('fit_artifacts') == current
+            or report.get('input_signature') != metrics_signature(subject, options)):
+        return False
+    report['fit_artifacts'] = current
+    temporary = report_path.with_name(report_path.name + '.tmp')
+    temporary.write_text(json.dumps(report, indent=2, allow_nan=False) + '\n')
+    temporary.replace(report_path)
+    print(f'Refreshed stamps of unchanged fits in {report_path}', flush=True)
+    return True
+
+
 def metric_artifacts(subject):
     return {path.name: file_stamp(path) for path in sorted(Path(subject).glob('silhouette_metrics.*.json'))}
 

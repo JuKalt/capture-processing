@@ -370,6 +370,8 @@ def _create_mhr_params_from_args(args: argparse.Namespace, out_root: Path) -> No
     mark('fit_metrics', False)
 
     report = write_fit_metrics(out_root, options_from_pipeline(args))
+    from ..utils.stage_cache import refresh_fit_stamps
+    refresh_fit_stamps(report, out_root, options_from_pipeline(args))
     from ..utils.mamma_additional_fit import requested, validate_confidence_metrics
     from ..utils.mamma_semantic_fit import ensure_semantic_fit, validate_semantic_metrics
     required = requested_fits(args)
@@ -391,6 +393,7 @@ def _create_mhr_params_from_args(args: argparse.Namespace, out_root: Path) -> No
         stage('smplx_semantic', lambda: ensure_semantic_fit(out_root, args))
         # Cached metrics are reused; only the refined fit is evaluated.
         report = write_fit_metrics(out_root, options_from_pipeline(args))
+        refresh_fit_stamps(report, out_root, options_from_pipeline(args))
         validate_fit_metrics(report, required)
         validate_semantic_metrics(out_root, report)
         mark('fit_metrics', True)

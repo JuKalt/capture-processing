@@ -47,6 +47,32 @@ class FitMetricsTests(unittest.TestCase):
             np.savez(root / 'mhr_params.npz', body_pose=np.zeros((2, 1)))
             self.assertEqual(json.loads(write_fit_metrics(root).read_text())['fits']['mhr']['status'], 'invalid')
 
+    def test_valid_report_records_stamps_of_fits_rewritten_unchanged(self):
+        import os
+        from unittest.mock import patch
+        from capture_processing.utils.stage_cache import fit_artifacts, refresh_fit_stamps
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            params = dict(global_orient=np.zeros((3, 3)), transl=np.zeros((3, 3)))
+            np.savez(root / 'smpl_params.npz', **params)
+            report = {'complete': True, 'input_signature': 'same', 'fits': {'smplx': 'kept'},
+                      'fit_artifacts': fit_artifacts(root)}
+            path = root / 'fit_metrics.json'
+            path.write_text(json.dumps(report))
+            stamp = (root / 'smpl_params.npz').stat().st_mtime_ns
+            np.savez(root / 'smpl_params.npz', **params)  # Same arrays, newer stamp.
+            os.utime(root / 'smpl_params.npz', ns=(stamp + 10**9, stamp + 10**9))
+            with patch('capture_processing.utils.stage_cache.metrics_signature', return_value='changed'):
+                self.assertFalse(refresh_fit_stamps(path, root, None))  # Changed content: keep the report.
+            self.assertEqual(json.loads(path.read_text()), report)
+            with patch('capture_processing.utils.stage_cache.metrics_signature', return_value='same'):
+                self.assertTrue(refresh_fit_stamps(path, root, None))
+                self.assertFalse(refresh_fit_stamps(path, root, None))  # Already current.
+            refreshed = json.loads(path.read_text())
+            self.assertEqual(refreshed['fit_artifacts'], fit_artifacts(root))
+            self.assertNotEqual(refreshed['fit_artifacts'], report['fit_artifacts'])
+            self.assertEqual(refreshed['fits'], {'smplx': 'kept'})
+
     def test_mhr_metrics_use_final_model_parameters_and_camera_convention(self):
         class Head:
             def mhr_forward(self, **kwargs):
