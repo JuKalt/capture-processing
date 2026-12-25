@@ -600,7 +600,9 @@ def parse_args(argv=None):
     parser.add_argument('--tolerance-px', type=int, default=2)
     parser.add_argument('--min-confidence', type=float, default=.6)
     parser.add_argument('--iterations', type=int, default=200, help='Per chunk.')
-    parser.add_argument('--frames-per-step', type=int, default=16)
+    # 8 frames x 10 cameras peaks at ~20 GB GPU memory (16 frames: ~39 GB), so the same setting
+    # runs on the 32 GB desktop GPUs; results match the 16-frame setting within ~0.5 mm.
+    parser.add_argument('--frames-per-step', type=int, default=8)
     parser.add_argument('--cameras-per-step', type=int, default=10)
     parser.add_argument('--lr', type=float, default=.003)
     parser.add_argument('--w-semantic', type=float, default=20.)

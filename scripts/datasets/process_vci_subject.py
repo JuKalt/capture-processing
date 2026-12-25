@@ -34,7 +34,14 @@ def gpu_reservation(subject):
         yield
     finally:
         del reservation
-        torch.cuda.empty_cache()
+        # The reservation context sits idle for hours. A sticky CUDA error raised
+        # here says nothing about the subject, whose result is the child's return
+        # code, and the process exits right after, which frees the memory anyway.
+        try:
+            torch.cuda.empty_cache()
+        except RuntimeError as exc:
+            print(f'GPU reservation for {subject}: ignoring CUDA error on release: {exc}',
+                  file=sys.stderr, flush=True)
 
 
 def run_subject(input_root, subject, output_root, options):
