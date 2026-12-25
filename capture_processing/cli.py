@@ -167,6 +167,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     from capture_processing.utils.wilor_hands import add_arguments as add_wilor_arguments
     add_wilor_arguments(parser)
     add_conversion_arguments(parser)
+    from capture_processing.utils.mhr_mamma_fit import add_arguments as add_mhr_mamma_arguments
+    add_mhr_mamma_arguments(parser)
     parser.add_argument(
         "--mhr-source",
         choices=("none", "sam3d-body-rerun"),

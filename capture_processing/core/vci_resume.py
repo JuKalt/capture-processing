@@ -275,6 +275,18 @@ def quick_subject_complete(args, output):
             signature = conversion_signature(output / 'smpl_params.npz', model, official)
             if not converted_mhr_complete(output / 'mhr_from_smplx_params.npz', signature):
                 return False
+            from ..utils.mhr_mamma_fit import fit_complete, fit_signature, options_from_args as mhr_mamma_options
+            direct = mhr_mamma_options(args)
+            if direct.enabled:
+                if direct.force:
+                    return False
+                from ..utils.mamma import resolve_mamma_repo
+                try:
+                    signature = fit_signature(output, official, resolve_mamma_repo(None), direct)
+                except SystemExit:  # Missing detections or MAMMA checkout: the full run reports it.
+                    return False
+                if not fit_complete(output, signature):
+                    return False
             folders.append("mhr_from_smplx_visualization")
             requested.append("mhrfromsmplx")
         if getattr(args, "mhr_source", "none") != "none":

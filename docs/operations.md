@@ -2,7 +2,7 @@
 
 From the Capture Processing checkout, run
 `./run.sh capture-validate --subject-root PATH` to check media, baseline SMPL-X and
-metrics. Add `--require media smplx smplx_confidence smplx_semantic keypoints mhr mhrfromsmplx
+metrics. Add `--require media smplx smplx_confidence smplx_semantic keypoints mhr mhrfromsmplx mhrmamma
 metrics semantics visualizations` for the full workflow (plus `wilor` with `--wilor-hands`), or specify only the stages
 enabled for your capture. Add `--deep` to decode media and verify saved hashes
 and semantic contents. The command returns nonzero for incomplete products.

@@ -122,6 +122,10 @@ def validate_subject(subject, required=('media', 'smplx', 'metrics'), *, deep=Fa
             elif stage == 'mhrfromsmplx':
                 if not converted_mhr_complete(subject / FIT_FILES[stage]):
                     raise ValueError('Incomplete converted MHR parameters')
+            elif stage == 'mhrmamma':
+                from capture_processing.utils.mhr_mamma_fit import fit_complete
+                if not fit_complete(subject):
+                    raise ValueError('Incomplete direct MHR fit to the MAMMA landmarks')
             elif stage == 'metrics':
                 fits = [name for name in required if name in FIT_FILES]
                 if not cached_metrics_complete(subject, fits or ['smplx']):

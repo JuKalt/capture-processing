@@ -86,6 +86,13 @@ fit coverage and the manifest's source/fit frame IDs separately.
   `lbs_model_params`, `[T,45]` `identity_coeffs`, `[T,72]` `face_expr_coeffs`,
   faces, frame IDs, per-frame fitting errors, units and conversion identity.
   Its world axes match SMPL-X; linear distances are **centimeters**.
+- `mhr_mamma_params.npz`: MHR fitted directly to MAMMA's 512 multi-view 2D
+  landmarks, starting from the official conversion, with one identity and one
+  set of scale parameters per subject. Same fields, axes and units as
+  `mhr_from_smplx_params.npz`; `fitting_errors_px` holds the per-frame median
+  landmark reprojection error. `mhr_mamma_fit.json` reports the errors before
+  and after the fit on the fitted and held-out cameras. Skip it with
+  `--skip-mhr-mamma-fit`.
 - `fit_metrics.json`: status, coverage, residuals, shared silhouette selection,
   evaluation options, input signature and artifact identities. Unavailable
   measurements are null, with an explanation; they are not zero scores.

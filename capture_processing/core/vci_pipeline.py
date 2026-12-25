@@ -336,6 +336,9 @@ def _create_mhr_params_from_args(args: argparse.Namespace, out_root: Path) -> No
             log['requested_steps'].append('wilor_hands')
     if options_from_args(args).enabled:
         log['requested_steps'].append('semantic_parsing')
+    from ..utils.mhr_mamma_fit import ensure_mhr_mamma_fit, options_from_args as mhr_mamma_options
+    if 'mhrfromsmplx' in fits and mhr_mamma_options(args).enabled:
+        log['requested_steps'].append('mhrmamma')
     save_processing_log(out_root, log)
 
     def mark(name, complete):
@@ -358,6 +361,9 @@ def _create_mhr_params_from_args(args: argparse.Namespace, out_root: Path) -> No
     if 'mhrfromsmplx' in fits:
         stage('mhrfromsmplx', lambda: convert_subject_smplx_to_mhr(
             out_root, getattr(args, 'smplx_mhr_options', None)))
+        # Additional MHR fit that starts from the official conversion.
+        if mhr_mamma_options(args).enabled:
+            stage('mhrmamma', lambda: ensure_mhr_mamma_fit(out_root, args))
     def mhr():
         maybe_create_mhr_params(
             out_root, source=getattr(args, 'mhr_source', 'none'),

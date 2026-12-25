@@ -97,9 +97,10 @@ class OfficialConversionTests(unittest.TestCase):
              patch('capture_processing.core.vci_pipeline.write_fit_metrics',
                    side_effect=lambda *a: calls.append('metrics') or Path('missing/fit_metrics.json')), \
              patch('capture_processing.core.vci_pipeline.validate_fit_metrics'), \
+             patch('capture_processing.utils.mhr_mamma_fit.ensure_mhr_mamma_fit', side_effect=lambda *a: calls.append('direct')), \
              tempfile.TemporaryDirectory() as tmp:
             _create_mhr_params_from_args(args, Path(tmp))
-        self.assertEqual(calls, ['official', 'metrics'])  # Disabled SAM3D is not invoked.
+        self.assertEqual(calls, ['official', 'direct', 'metrics'])  # Disabled SAM3D is not invoked.
 
 
 if __name__ == '__main__':
