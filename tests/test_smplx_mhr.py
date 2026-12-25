@@ -94,7 +94,8 @@ class OfficialConversionTests(unittest.TestCase):
         calls = []
         with patch('capture_processing.core.vci_pipeline.convert_subject_smplx_to_mhr', side_effect=lambda *a: calls.append('official')), \
              patch('capture_processing.core.vci_pipeline.maybe_create_mhr_params', side_effect=lambda *a, **kw: calls.append('sam3d')), \
-             patch('capture_processing.core.vci_pipeline.write_fit_metrics', side_effect=lambda *a: calls.append('metrics')), \
+             patch('capture_processing.core.vci_pipeline.write_fit_metrics',
+                   side_effect=lambda *a: calls.append('metrics') or Path('missing/fit_metrics.json')), \
              patch('capture_processing.core.vci_pipeline.validate_fit_metrics'), \
              tempfile.TemporaryDirectory() as tmp:
             _create_mhr_params_from_args(args, Path(tmp))
